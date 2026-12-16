@@ -222,10 +222,10 @@ static class TestRunner
 
         Run("T6: Stage 2 & Module TOP 2 architectural seams (zero collision, 0 MMIO)", () =>
         {
-            var hook = new Stage2MuseVideoHookSkeleton();
-            Assert(!hook.IsSupported, "Stage 2 hook passive in Stage 1 MVP");
-            Assert(hook.TargetElement == "h265parse" && hook.TargetPad == "src", "Stage 2 hook targets h265parse:src");
-            Assert(Array.IndexOf(hook.ExcludedAudioBridgeTargets, "mmpcmsink") >= 0, "mmpcmsink explicitly excluded");
+            using var hook = new Stage2MuseVideoHookSkeleton();
+            Assert(!hook.IsSupported && !hook.IsAttached, "Stage 2 skeleton passive in http-proxy mode");
+            Assert(hook.TargetElement == "libOMX.SDP.DVDE.Decoder.so" && hook.TargetPad.Contains("VIDIOC_QBUF"), "Stage 2 hook targets libOMX.SDP.DVDE.Decoder.so VIDIOC_QBUF");
+            Assert(Array.IndexOf(hook.ExcludedAudioBridgeTargets, "libmmfplayer.so") >= 0 && Array.IndexOf(hook.ExcludedAudioBridgeTargets, "mmpcmsink") >= 0, "vetro-audio-bridge libraries explicitly excluded");
 
             using var p5 = new PassiveP5PqEngineStub();
             Assert(!p5.IsActive && p5.MmioWriteCount == 0, "Module 2 P5 stub has 0 MMIO writes");
@@ -572,6 +572,125 @@ static class TestRunner
             {
                 try { Directory.Delete(workDir, recursive: true); } catch { }
             }
+        });
+
+        Run("T12: Stage 2 ElfSymbolDiscovery + Thumb2VideoHookEmitter on real S90C ELF + audio-bridge refusal", () =>
+        {
+            // 1. Hard refusal for every library owned by vetro-audio-bridge
+            foreach (string forbidden in new[] { "/usr/lib/libmmfplayer.so.0.0.0", "/usr/lib/gstreamer-1.0/libgstffmpeg.so", "/usr/lib/gstreamer-1.0/libgstmmpcmsink.so" })
+            {
+                var denied = ElfSymbolDiscovery.DiscoverFromBytes(new byte[128], forbidden);
+                Assert(!denied.IsValid && denied.Error == "refused-audio-bridge-owned-library", $"Must refuse audio-bridge lib {forbidden}");
+            }
+
+            // 2. Semantic discovery & Thumb-2 emission on real S90C libOMX.SDP.DVDE.Decoder.so
+            const string realS90cDvde = @"E:\tmp\dv_native_re\bins\libOMX.SDP.DVDE.Decoder.so";
+            Assert(File.Exists(realS90cDvde), "Real S90C libOMX.SDP.DVDE.Decoder.so dump present");
+            var plan = ElfSymbolDiscovery.DiscoverFromFile(realS90cDvde);
+            Assert(plan.IsValid, $"ELF discovery failed: {plan.Error}");
+            Assert(plan.HookCallsiteOffset == 0x2486u, $"Expected callsite 0x2486, got 0x{plan.HookCallsiteOffset:X}");
+            Assert(plan.OriginalCallsiteBytes.Length == 4 && plan.OriginalCallsiteBytes[0] == 0xFE && plan.OriginalCallsiteBytes[1] == 0xF7 && plan.OriginalCallsiteBytes[2] == 0xC8 && plan.OriginalCallsiteBytes[3] == 0xED, "Original blx ioctl@PLT bytes match");
+            Assert(plan.CodeCaveFileOffset == 0x6100u && plan.CodeCaveCapacity >= 3000u, $"Code cave 0x{plan.CodeCaveFileOffset:X} cap={plan.CodeCaveCapacity}");
+            Assert(plan.ShmRwVaddr == 0x17800u && plan.ShmSize == 2048u, $"SHM 0x{plan.ShmRwVaddr:X} sz={plan.ShmSize}");
+            Assert(plan.PltIoctl == 0x1018u && plan.PltMemcpy == 0x0FACu && plan.PltMalloc == 0x0FC4u && plan.PltFree == 0x10FCu && plan.PltPoll == 0x1000u, "Resolved PLT table exact");
+
+            var emitted = Thumb2VideoHookEmitter.Emit(plan);
+            Assert(emitted.CodeCaveBytes.Length > 400 && emitted.CodeCaveBytes.Length <= 1536, $"Thumb-2 payload size={emitted.CodeCaveBytes.Length}B");
+            Assert(emitted.CallsitePatch4B.Length == 4 && emitted.CallsitePatch4B[0] == 0x03 && emitted.CallsitePatch4B[1] == 0xF0 && emitted.CallsitePatch4B[2] == 0x3B && emitted.CallsitePatch4B[3] == 0xFE, "4-byte BL #0x6100 callsite patch exact");
+            Console.WriteLine($"       -> S90C libOMX.SDP.DVDE.Decoder.so: callsite=0x{plan.HookCallsiteOffset:X4} -> cave=0x{plan.CodeCaveFileOffset:X4} ({emitted.CodeCaveBytes.Length}B / {plan.CodeCaveCapacity}B) | shm=0x{plan.ShmRwVaddr:X5}");
+        });
+
+        Run("T13: Stage 2 MuseVideoHookEngine lifecycle (attach, 0 audio-bridge writes, P8.1 & P5 mailbox, 1:1 SHA-256 restore)", () =>
+        {
+            const string realS90cDvde = @"E:\tmp\dv_native_re\bins\libOMX.SDP.DVDE.Decoder.so";
+            byte[] realElf = File.ReadAllBytes(realS90cDvde);
+            using var mockMuse = new InMemoryMockMuseProcess(realElf, realS90cDvde);
+            using var mockPqHw = new InMemoryMockPqBackend();
+            uint[] origPqRegs = mockPqHw.SnapshotTargetRegs();
+            using var pqEngine = new Profile5PqEngine(mockPqHw, backupFilePath: null);
+
+            var tOpts = new DvTransformOptions { TargetPeakNits = 1000, StripDvRpuNal = true, StripProfile7ElNal = true, EnableProfile5VuiPatch = true };
+            using var hook = new MuseVideoHookEngine(mockMuse, tOpts, pqEngine, realS90cDvde);
+
+            // 1. Attach cleanly under SIGSTOP bracket
+            Assert(hook.TryAttachOrVerify(out string msg) && hook.IsAttached, $"Attach failed: {msg}");
+            Assert(mockMuse.SigStopBracketsExecuted == 1 && mockMuse.AudioLibWriteAttempts == 0, "1 SIGSTOP bracket, 0 audio-bridge writes");
+
+            var plan = hook.ActivePlan!;
+            uint shmAbs = InMemoryMockMuseProcess.MockLoadBase + plan.ShmRwVaddr;
+
+            // 2. Simulate P8.1 RPU cache-miss mailbox request (ReqSeq = 1)
+            byte[] rpuP81 = DvRpuParser.BuildSyntheticRpuNal(62, 3696, 1850);
+            uint hashP81 = Thumb2VideoHookEmitter.ComputeFnv1a32(rpuP81, 0, rpuP81.Length);
+            mockMuse.WriteMemory(mockMuse.Pid, shmAbs + DvHookShmLayout.OffReqRpuBuf, rpuP81, rpuP81.Length);
+            byte[] reqMeta = new byte[16];
+            MuseVideoHookEngine.WriteU32(reqMeta, 0, hashP81);
+            MuseVideoHookEngine.WriteU32(reqMeta, 4, (uint)rpuP81.Length);
+            MuseVideoHookEngine.WriteU32(reqMeta, 8, 0u);
+            MuseVideoHookEngine.WriteU32(reqMeta, 12, 0u);
+            mockMuse.WriteMemory(mockMuse.Pid, shmAbs + DvHookShmLayout.OffReqRpuHash, reqMeta, reqMeta.Length);
+            byte[] seq1 = new byte[4]; MuseVideoHookEngine.WriteU32(seq1, 0, 1u);
+            mockMuse.WriteMemory(mockMuse.Pid, shmAbs + DvHookShmLayout.OffReqSeq, seq1, 4);
+
+            Assert(hook.ProcessMailboxTick(), "Mailbox processed P8.1 RPU request");
+            byte[] respHdr = new byte[0x60];
+            mockMuse.ReadMemory(mockMuse.Pid, shmAbs, respHdr, respHdr.Length);
+            Assert(MuseVideoHookEngine.ReadU32(respHdr, DvHookShmLayout.OffRespSeq) == 1u, "RespSeq == 1");
+            Assert(MuseVideoHookEngine.ReadU32(respHdr, DvHookShmLayout.OffCachedProfileKind) == (uint)DvProfileKind.Profile81, "Profile 8.1 detected");
+            int seiLen = (int)MuseVideoHookEngine.ReadU32(respHdr, DvHookShmLayout.OffCachedSeiLen);
+            Assert(seiLen > 40 && seiLen <= 128, $"Cached ST 2094-40 SEI len={seiLen}");
+            byte[] seiBuf = new byte[seiLen];
+            mockMuse.ReadMemory(mockMuse.Pid, shmAbs + DvHookShmLayout.OffCachedSeiBuf, seiBuf, seiLen);
+            Assert(seiBuf[0] == 0 && seiBuf[1] == 0 && seiBuf[2] == 0 && seiBuf[3] == 1 && Hdr10PlusConverter.IsSt2094_40PrefixSei(seiBuf, 4, seiLen - 4), "Cached Annex-B ST 2094-40 PREFIX_SEI verified");
+
+            // 3. Simulate Profile 5 RPU + undef SPS request (ReqSeq = 2) -> patches SPS VUI & activates DE_XVYCC + WCR_MAIN!
+            byte[] rpuP5 = DvRpuParser.BuildSyntheticRpuNal(62, 3079, 1700, profile5: true);
+            byte[] realUndefSps = { 0x42,0x01,0x01,0x02,0x20,0x00,0x00,0x03,0x00,0x90,0x00,0x00,0x03,0x00,0x00,0x03,0x00,0x3F,0xA0,0x05,0x02,0x01,0x69,0x36,0x59,0x59,0xA4,0x93,0x2B,0xC0,0x5A,0x80,0x00,0x00,0x03,0x02,0x00,0x00,0x03,0x00,0x02,0x00,0x00,0x03,0x00,0x30,0x10 };
+            uint hashP5 = Thumb2VideoHookEmitter.ComputeFnv1a32(rpuP5, 0, rpuP5.Length);
+            mockMuse.WriteMemory(mockMuse.Pid, shmAbs + DvHookShmLayout.OffReqRpuBuf, rpuP5, rpuP5.Length);
+            mockMuse.WriteMemory(mockMuse.Pid, shmAbs + DvHookShmLayout.OffReqSpsBuf, realUndefSps, realUndefSps.Length);
+            MuseVideoHookEngine.WriteU32(reqMeta, 0, hashP5);
+            MuseVideoHookEngine.WriteU32(reqMeta, 4, (uint)rpuP5.Length);
+            MuseVideoHookEngine.WriteU32(reqMeta, 8, (uint)realUndefSps.Length);
+            MuseVideoHookEngine.WriteU32(reqMeta, 12, 0u);
+            mockMuse.WriteMemory(mockMuse.Pid, shmAbs + DvHookShmLayout.OffReqRpuHash, reqMeta, reqMeta.Length);
+            byte[] seq2 = new byte[4]; MuseVideoHookEngine.WriteU32(seq2, 0, 2u);
+            mockMuse.WriteMemory(mockMuse.Pid, shmAbs + DvHookShmLayout.OffReqSeq, seq2, 4);
+
+            Assert(hook.ProcessMailboxTick(), "Mailbox processed Profile 5 RPU + SPS request");
+            mockMuse.ReadMemory(mockMuse.Pid, shmAbs, respHdr, respHdr.Length);
+            Assert(MuseVideoHookEngine.ReadU32(respHdr, DvHookShmLayout.OffRespSeq) == 2u, "RespSeq == 2");
+            Assert(MuseVideoHookEngine.ReadU32(respHdr, DvHookShmLayout.OffCachedProfileKind) == (uint)DvProfileKind.Profile5IptPqc2, "Profile 5 detected");
+            Assert(MuseVideoHookEngine.ReadU32(respHdr, DvHookShmLayout.OffCachedSpsLen) > 20, "Patched Profile 5 SPS written to SHM");
+            Assert(pqEngine.IsActive && !mockPqHw.MatchesTargetRegs(origPqRegs), "Profile 5 PQ engine activated DE_XVYCC + shadow WCR_MAIN");
+
+            // 4. VerifyStockRxp while patched MUST report modified, then RestoreToStock MUST restore 1:1 bit-exact!
+            var whilePatched = hook.VerifyStockRxp();
+            Assert(!whilePatched.Ok && !whilePatched.RxpStockMatch, "VerifyStockRxp detects active patch");
+
+            Assert(hook.RestoreToStock(out string rMsg), $"RestoreToStock failed: {rMsg}");
+            Assert(!hook.IsAttached && !pqEngine.IsActive, "Both Layer-0A hook and Profile 5 PQ restored");
+            Assert(mockPqHw.MatchesTargetRegs(origPqRegs), "Profile 5 PQ registers restored 1:1 bit-exact");
+
+            var afterRestore = hook.VerifyStockRxp();
+            Assert(afterRestore.Ok && afterRestore.RxpStockMatch && afterRestore.CaveZeroed, $"VerifyStockRxp 1:1 mismatch: {afterRestore.Message}");
+            Assert(mockMuse.AudioLibWriteAttempts == 0, "Zero writes into vetro-audio-bridge memory");
+            Console.WriteLine($"       -> Stage 2 1:1 restore verified: r-xp SHA-256={afterRestore.MemRxpSha256.Substring(0, 16)}... (exact match) | caveZeroed=True | audioBridgeWrites=0");
+        });
+
+        Run("T14: Stage 2 OTA Fail-Closed Safety (refuses attach on mismatched callsite bytes)", () =>
+        {
+            const string realS90cDvde = @"E:\tmp\dv_native_re\bins\libOMX.SDP.DVDE.Decoder.so";
+            byte[] realElf = File.ReadAllBytes(realS90cDvde);
+            using var mockMuse = new InMemoryMockMuseProcess(realElf, realS90cDvde);
+            // Corrupt 1 byte at live callsite 0x2486 in mock memory (simulates unknown OTA runtime mismatch)
+            mockMuse.RxpPageMem[0x2486] ^= 0xFF;
+
+            using var p5Stub = new PassiveP5PqEngineStub();
+            using var hook = new MuseVideoHookEngine(mockMuse, new DvTransformOptions(), p5Stub, realS90cDvde);
+            Assert(!hook.TryAttachOrVerify(out string msg), "OTA mismatch must fail closed");
+            Assert(msg.Contains("ota-blocked"), $"Expected ota-blocked reason, got {msg}");
+            Assert(mockMuse.SigStopBracketsExecuted == 0 && !hook.IsAttached, "Zero SIGSTOP / memory writes on OTA mismatch");
         });
 
         Console.WriteLine($"\nC# TEST SUMMARY: {_passed} passed, {_failed} failed");

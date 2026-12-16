@@ -190,8 +190,11 @@ function main() {
     });
 
     chain = chain.then(function () {
-        return run('N7: Module TOP 2 opt-in config, ExecStopPost <= 1997 B limit, systemd-run args, and 0 MMIO default', function () {
-            // Default MUST be passthrough (0 MMIO)
+        return run('N7: Stage 2 transportMode, Module TOP 2 opt-in, ExecStopPost <= 1997 B limit, and 0 MMIO default', function () {
+            // Defaults MUST be http-proxy (0 muse patches) + passthrough (0 MMIO)
+            assert.strictEqual(configLib.normalize({}).transportMode, 'http-proxy');
+            assert.strictEqual(configLib.normalize({ transportMode: 'bogus' }).transportMode, 'http-proxy');
+            assert.strictEqual(configLib.normalize({ transportMode: 'layer0a-muse' }).transportMode, 'layer0a-muse');
             assert.strictEqual(configLib.normalize({}).profile5Mode, 'passthrough');
             assert.strictEqual(configLib.normalize({ profile5Mode: 'invalid' }).profile5Mode, 'passthrough');
             assert.strictEqual(configLib.normalize({ profile5Mode: 'pq-bridge' }).profile5Mode, 'pq-bridge');
@@ -201,28 +204,32 @@ function main() {
             var espCmd = helperLib.buildExecStopPostCommand();
             var espProp = 'ExecStopPost=-' + espCmd;
             var espBytes = Buffer.byteLength(espProp, 'utf8');
-            assert(espCmd.indexOf('--restore-pq') >= 0, 'ExecStopPost invokes --restore-pq');
+            assert(espCmd.indexOf('--restore-all') >= 0, 'ExecStopPost invokes --restore-all (PQ + Stage 2 stock)');
             assert(espCmd.indexOf('--backup-file ' + helperLib.PQ_BACKUP_PATH) >= 0, 'ExecStopPost targets RAM pq-backup.bin');
             assert(espBytes <= helperLib.MAX_EXEC_STOP_POST_BYTES && espBytes <= 1997,
                 'ExecStopPost exceeds 1997 B limit: ' + espBytes);
 
-            // systemd-run args carry ExecStopPost + --profile5-mode + --pq-backup-file
-            var runArgs = helperLib.buildSystemdRunArgs({ profile5Mode: 'pq-bridge', targetNits: 1000 });
+            // systemd-run args carry ExecStopPost + --profile5-mode + --transport-mode + --pq-backup-file
+            var runArgs = helperLib.buildSystemdRunArgs({ transportMode: 'layer0a-muse', profile5Mode: 'pq-bridge', targetNits: 1000 });
             assert(runArgs.indexOf(espProp) >= 0, 'systemd-run includes ExecStopPost property');
+            var tmIdx = runArgs.indexOf('--transport-mode');
+            assert(tmIdx >= 0 && runArgs[tmIdx + 1] === 'layer0a-muse', 'systemd-run passes --transport-mode layer0a-muse');
             var p5Idx = runArgs.indexOf('--profile5-mode');
             assert(p5Idx >= 0 && runArgs[p5Idx + 1] === 'pq-bridge', 'systemd-run passes --profile5-mode pq-bridge');
             var bkIdx = runArgs.indexOf('--pq-backup-file');
             assert(bkIdx >= 0 && runArgs[bkIdx + 1] === helperLib.PQ_BACKUP_PATH, 'systemd-run passes --pq-backup-file');
 
-            // buildStopUnitCommand runs --restore-pq BEFORE rm -rf /tmp/vetro-dv-bridge
+            // buildStopUnitCommand runs --restore-all BEFORE rm -rf /tmp/vetro-dv-bridge
             var stopCmd = helperLib.buildStopUnitCommand();
-            var idxRestore = stopCmd.indexOf('--restore-pq');
+            var idxRestore = stopCmd.indexOf('--restore-all');
             var idxRm = stopCmd.indexOf('rm -rf /tmp/vetro-dv-bridge');
-            assert(idxRestore >= 0 && idxRm > idxRestore, 'stopHelper restores PQ before deleting tmpfs work dir');
+            assert(idxRestore >= 0 && idxRm > idxRestore, 'stopHelper restores PQ & muse-server before deleting tmpfs work dir');
 
-            // UI exposes opt-in selector
+            // UI exposes both Stage 2 transportMode and opt-in Profile 5 selector + Verify Stock button
             var html = uiLib.renderPage({ version: '0.1.0-beta.1' });
+            assert(html.indexOf('id="transportMode"') >= 0 && html.indexOf('value="layer0a-muse"') >= 0, 'UI exposes Stage 2 transportMode selector');
             assert(html.indexOf('id="profile5Mode"') >= 0 && html.indexOf('value="pq-bridge"') >= 0, 'UI exposes opt-in Profile 5 selector');
+            assert(html.indexOf('id="btnVerifyStock"') >= 0, 'UI exposes Verify Stock button');
             console.log('       -> ExecStopPost property:', espBytes, 'B / 1997 B max (' + Math.round(espBytes * 100 / 1997) + '%)');
         });
     });

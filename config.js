@@ -14,7 +14,7 @@ var DEFAULTS = {
 
 var VALID_TARGET_NITS = [400, 600, 1000, 1300];
 var VALID_PROFILE5_MODES = ['passthrough', 'pq-bridge'];
-var VALID_TRANSPORT_MODES = ['http-proxy'];
+var VALID_TRANSPORT_MODES = ['http-proxy', 'layer0a-muse'];
 
 function clampInt(val, min, max, fallback) {
     var n = typeof val === 'number' ? val : parseInt(val, 10);

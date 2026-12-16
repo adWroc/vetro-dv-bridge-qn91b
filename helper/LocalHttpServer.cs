@@ -21,6 +21,7 @@ namespace DvBridge
         public bool StripDvRpuNal { get; set; } = true;
         public bool StripProfile7ElNal { get; set; } = true;
         public string Profile5Mode { get; set; } = "passthrough"; // "passthrough" (0 MMIO) | "pq-bridge" (opt-in Module TOP 2)
+        public string TransportMode { get; set; } = "http-proxy"; // "http-proxy" (default, 0 muse patches) | "layer0a-muse" (Stage 2 system-wide + proxy fallback)
         public string? PqBackupFilePath { get; set; }
         public string? StatusFilePath { get; set; }
     }
@@ -48,7 +49,8 @@ namespace DvBridge
         private readonly TcpListener _listener;
         private readonly CancellationTokenSource _cts = new CancellationTokenSource();
         private readonly IP5PqCorrectionEngine _p5Engine;
-        private readonly IDvMuseVideoHook _stage2Hook = new Stage2MuseVideoHookSkeleton();
+        private readonly IDvMuseVideoHook _stage2Hook;
+        private readonly MuseVideoHookEngine? _liveStage2Engine;
         private readonly Lazy<(DeXvyccMatrixQ313 Mat, uint[] Lut)> _p5Tables = new Lazy<(DeXvyccMatrixQ313, uint[])>(() =>
             (Profile5ColorMath.ComputeDeXvyccMatrixQ313(), Profile5ColorMath.BuildWcrMain17x17x17Lut()));
 
@@ -64,12 +66,35 @@ namespace DvBridge
 
         public int BoundPort => _boundPort;
 
-        public LocalHttpServer(OnDemandServerOptions opts, IP5PqCorrectionEngine? customP5Engine = null)
+        public LocalHttpServer(OnDemandServerOptions opts, IP5PqCorrectionEngine? customP5Engine = null, IDvMuseVideoHook? customStage2Hook = null)
         {
             _opts = opts;
             _p5Engine = customP5Engine ?? (string.Equals(opts.Profile5Mode, "pq-bridge", StringComparison.OrdinalIgnoreCase)
                 ? (IP5PqCorrectionEngine)new Profile5PqEngine(new LinuxDriCard2PqBackend(), opts.PqBackupFilePath)
                 : new PassiveP5PqEngineStub());
+
+            if (customStage2Hook != null)
+            {
+                _stage2Hook = customStage2Hook;
+                _liveStage2Engine = customStage2Hook as MuseVideoHookEngine;
+            }
+            else if (string.Equals(opts.TransportMode, "layer0a-muse", StringComparison.OrdinalIgnoreCase))
+            {
+                var tOpts = new DvTransformOptions
+                {
+                    TargetPeakNits = opts.TargetPeakNits,
+                    StripDvRpuNal = opts.StripDvRpuNal,
+                    StripProfile7ElNal = opts.StripProfile7ElNal,
+                    EnableProfile5VuiPatch = string.Equals(opts.Profile5Mode, "pq-bridge", StringComparison.OrdinalIgnoreCase)
+                };
+                _liveStage2Engine = new MuseVideoHookEngine(new LinuxMuseProcessMemory(), tOpts, _p5Engine);
+                _stage2Hook = _liveStage2Engine;
+            }
+            else
+            {
+                _stage2Hook = new Stage2MuseVideoHookSkeleton();
+            }
+
             IPAddress bindAddr = string.Equals(opts.Host, "0.0.0.0", StringComparison.Ordinal)
                 ? IPAddress.Any
                 : IPAddress.Parse(opts.Host);
@@ -86,6 +111,9 @@ namespace DvBridge
             WriteStatusFile("active");
 
             var idleTask = RunIdleWatchdogAsync(linked.Token);
+            Task stage2Task = _liveStage2Engine != null
+                ? _liveStage2Engine.RunWatcherLoopAsync(linked.Token)
+                : Task.CompletedTask;
             try
             {
                 while (!linked.Token.IsCancellationRequested)
@@ -109,6 +137,8 @@ namespace DvBridge
                 try { _listener.Stop(); } catch { }
                 _cts.Cancel();
                 try { await idleTask; } catch { }
+                try { await stage2Task; } catch { }
+                try { _liveStage2Engine?.RestoreToStock(out _); } catch { }
                 try { _p5Engine.RestoreDefault(); } catch { }
                 WriteStatusFile("stopped");
             }
@@ -134,7 +164,8 @@ namespace DvBridge
                 {
                     try { _p5Engine.CheckWatchdogTick(); } catch { }
                 }
-                if (Volatile.Read(ref _activeRequests) > 0)
+                // In Layer-0A system-wide mode keep watcher alive until explicit stop/mode-switch
+                if (_liveStage2Engine != null || Volatile.Read(ref _activeRequests) > 0)
                 {
                     TouchActivity();
                     continue;
@@ -222,7 +253,10 @@ namespace DvBridge
             profile5FramesSeen = Interlocked.Read(ref _totalProfile5Seen),
             lastProfile = _lastProfile,
             stage2HookTarget = $"{_stage2Hook.TargetElement}:{_stage2Hook.TargetPad}",
-            stage2HookActive = _stage2Hook.IsSupported,
+            stage2HookActive = _stage2Hook.IsAttached,
+            stage2HookStatus = _stage2Hook.Status,
+            stage2Telemetry = _liveStage2Engine?.ReadTelemetry(),
+            transportMode = _opts.TransportMode,
             module2P5Status = _p5Engine.Status,
             mmioWrites = _p5Engine.MmioWriteCount,
             ramOnly = true
@@ -620,6 +654,7 @@ namespace DvBridge
         public void Dispose()
         {
             RequestStop();
+            _liveStage2Engine?.Dispose();
             _p5Engine.Dispose();
             _cts.Dispose();
         }

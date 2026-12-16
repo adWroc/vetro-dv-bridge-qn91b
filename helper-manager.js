@@ -70,13 +70,15 @@ function buildStopUnitOnlyCommand() {
 }
 
 function buildExecStopPostCommand() {
-    // Runs unconditionally on unit stop / crash to restore original DE_XVYCC + WCR_MAIN 1:1 from RAM backup.
+    // Runs unconditionally on unit stop / crash to restore BOTH:
+    //   1) DE_XVYCC + WCR_MAIN 1:1 from RAM pq-backup.bin (if Profile 5 TOP 2 was active)
+    //   2) libOMX.SDP.DVDE.Decoder.so 1:1 stock in muse-server (if Stage 2 Layer-0A was active)
     // Must strictly remain <= 1997 bytes for Tizen systemd-run D-Bus property limits.
-    return DOTNET_BIN + ' ' + DLL_PATH + ' --restore-pq --backup-file ' + PQ_BACKUP_PATH;
+    return DOTNET_BIN + ' ' + DLL_PATH + ' --restore-all --backup-file ' + PQ_BACKUP_PATH;
 }
 
 function buildStopUnitCommand() {
-    var restoreGuard = 'if [ -f ' + PQ_BACKUP_PATH + ' ] && [ -f ' + DLL_PATH + ' ]; then ' +
+    var restoreGuard = 'if [ -f ' + DLL_PATH + ' ]; then ' +
         'DOTNET_EnableDiagnostics=0 COMPlus_EnableDiagnostics=0 ' + buildExecStopPostCommand() + ' >/dev/null 2>&1 || true; fi';
     return buildStopUnitOnlyCommand() + '; ' + restoreGuard + '; rm -rf ' + WORK_DIR;
 }
@@ -102,6 +104,7 @@ function buildSystemdRunArgs(cfg) {
         '--strip-rpu', norm.stripDvRpu ? '1' : '0',
         '--strip-el', norm.stripProfile7El ? '1' : '0',
         '--profile5-mode', norm.profile5Mode,
+        '--transport-mode', norm.transportMode,
         '--pq-backup-file', PQ_BACKUP_PATH,
         '--status-file', STATUS_PATH
     ];
@@ -275,6 +278,14 @@ function createHelperManager(opts) {
         return runOneShot(['--probe-url', String(sourceUrl || ''), '--target-nits', String(norm.targetNits)], 15000, 'probeUrl');
     }
 
+    function runVerifyStock() {
+        return runOneShot(['--verify-stock'], 15000, 'verifyStock');
+    }
+
+    function runRestoreAll() {
+        return runOneShot(['--restore-all', '--backup-file', PQ_BACKUP_PATH], 15000, 'restoreAll');
+    }
+
     function readStatus() {
         return ensureExec().then(function () {
             var cmd = 'u=$(systemctl is-active ' + UNIT_NAME + '.service 2>/dev/null || echo inactive); echo "UNIT=${u:-inactive}"; ' +
@@ -390,6 +401,8 @@ function createHelperManager(opts) {
         runPreflight: runPreflight,
         runSelfTest: runSelfTest,
         runProbeUrl: runProbeUrl,
+        runVerifyStock: runVerifyStock,
+        runRestoreAll: runRestoreAll,
         readStatus: readStatus,
         stopHelper: stopHelper,
         ensureServerRunning: ensureServerRunning

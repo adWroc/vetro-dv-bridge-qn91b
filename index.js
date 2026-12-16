@@ -370,7 +370,7 @@ module.exports = function (ctx) {
             },
             modules: {
                 top1Hdr10Plus: 'active-mvp',
-                stage2MuseVideoHook: 'planned-slot-h265parse-src',
+                stage2MuseVideoHook: cfg.transportMode === 'layer0a-muse' ? 'active-layer0a-dvde-zero-collision' : 'ready-standby-http-proxy',
                 top2Profile5Pq: cfg.profile5Mode === 'pq-bridge' ? 'active-opt-in-ram-only' : 'standby-opt-in-0-mmio'
             },
             lastPreflight: lastPreflight,
@@ -384,6 +384,12 @@ module.exports = function (ctx) {
         if (!running) return Promise.resolve();
         if (cfg.enabled) {
             return startLocalProxy(cfg.listenPort).then(function () {
+                if (cfg.transportMode === 'layer0a-muse' && typeof ctx.execute === 'function') {
+                    return helper.ensureServerRunning(cfg).catch(function (err) {
+                        lastError = String(err && err.message || err);
+                        log('Stage 2 Layer-0A start failed (HTTP proxy fallback still active): ' + lastError);
+                    });
+                }
                 helper.stageBinaryInBackground();
             }).catch(function (err) {
                 lastError = String(err && err.message || err);
@@ -460,7 +466,11 @@ module.exports = function (ctx) {
                             prev.listenPort !== next.listenPort ||
                             prev.helperPort !== next.helperPort;
                         var needHelperRestart = prev.profile5Mode !== next.profile5Mode ||
-                            prev.idleTimeoutSec !== next.idleTimeoutSec;
+                            prev.transportMode !== next.transportMode ||
+                            prev.idleTimeoutSec !== next.idleTimeoutSec ||
+                            prev.targetNits !== next.targetNits ||
+                            prev.stripDvRpu !== next.stripDvRpu ||
+                            prev.stripProfile7El !== next.stripProfile7El;
                         if (needProxyRestart) {
                             return applyConfigLifecycle(next).then(function () {
                                 sendJson(res, 200, buildStatusPayload());
@@ -468,6 +478,12 @@ module.exports = function (ctx) {
                         }
                         if (needHelperRestart && typeof ctx.execute === 'function') {
                             return helper.stopHelper().catch(function () {}).then(function () {
+                                if (next.enabled && next.transportMode === 'layer0a-muse') {
+                                    return helper.ensureServerRunning(next).catch(function (err) {
+                                        lastError = String(err && err.message || err);
+                                    });
+                                }
+                            }).then(function () {
                                 sendJson(res, 200, buildStatusPayload());
                             });
                         }
@@ -534,6 +550,31 @@ module.exports = function (ctx) {
                         lastStatus.unitState = 'inactive';
                         lastStatus.staged = false;
                         sendJson(res, 200, { ok: true, result: r, status: buildStatusPayload() });
+                    });
+                }).catch(function (err) {
+                    sendJson(res, 500, { ok: false, error: String(err && err.message || err) });
+                });
+                return true;
+            }
+
+            if (method === 'POST' && clean === 'verify-stock') {
+                serial(function () {
+                    return helper.runVerifyStock().then(function (v) {
+                        sendJson(res, 200, { ok: Boolean(v && v.ok), verifyStock: v, status: buildStatusPayload() });
+                    });
+                }).catch(function (err) {
+                    sendJson(res, 500, { ok: false, error: String(err && err.message || err) });
+                });
+                return true;
+            }
+
+            if (method === 'POST' && clean === 'restore') {
+                serial(function () {
+                    return helper.stopHelper().catch(function () {}).then(function () {
+                        return helper.runRestoreAll();
+                    }).then(function (r) {
+                        lastStatus.unitState = 'inactive';
+                        sendJson(res, 200, { ok: Boolean(r && r.ok), restore: r, status: buildStatusPayload() });
                     });
                 }).catch(function (err) {
                     sendJson(res, 500, { ok: false, error: String(err && err.message || err) });

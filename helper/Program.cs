@@ -26,8 +26,11 @@ namespace DvBridge
             if (HasFlag(args, "--self-test"))
                 return RunSelfTest(GetIntArg(args, "--target-nits", 1000));
 
-            if (HasFlag(args, "--restore-pq"))
-                return RunRestorePq(args);
+            if (HasFlag(args, "--restore-pq") || HasFlag(args, "--restore-all"))
+                return RunRestoreAll(args, restoreMuseHook: HasFlag(args, "--restore-all"));
+
+            if (HasFlag(args, "--verify-stock"))
+                return RunVerifyStock(args);
 
             if (HasFlag(args, "--probe-url"))
                 return RunProbeUrl(args);
@@ -45,8 +48,11 @@ namespace DvBridge
         private static int RunPreflight(int targetNits, string profile5Mode)
         {
             var cpu = CpuInfo.Read();
-            var hook = new Stage2MuseVideoHookSkeleton();
+            using var hook = new Stage2MuseVideoHookSkeleton();
             using var p5 = new PassiveP5PqEngineStub();
+            var dvdePlan = File.Exists(ElfSymbolDiscovery.DefaultDvdeLibPath)
+                ? ElfSymbolDiscovery.DiscoverFromFile(ElfSymbolDiscovery.DefaultDvdeLibPath)
+                : null;
             string normP5 = string.Equals(profile5Mode, "pq-bridge", StringComparison.OrdinalIgnoreCase)
                 ? "pq-bridge"
                 : "passthrough";
@@ -55,15 +61,20 @@ namespace DvBridge
                 ok = true,
                 module1Ready = true,
                 module2Ready = true,
+                stage2Layer0AReady = dvdePlan != null && dvdePlan.IsValid,
                 targetPeakNits = Math.Clamp(targetNits, 100, 4000),
                 supportedProfiles = new[] { "dv-p8.1", "dv-p7-mel", "dv-p7-fel-bl", "dv-p5-iptpqc2" },
                 supportedContainers = new[] { "mkv", "mp4", "fmp4" },
                 zeroReencode = true,
                 stage2MuseHook = new
                 {
-                    active = hook.IsSupported,
+                    active = hook.IsAttached,
+                    elfDiscovered = dvdePlan != null && dvdePlan.IsValid,
                     target = $"{hook.TargetElement}:{hook.TargetPad}",
                     streamFormat = hook.ExpectedStreamFormat,
+                    callsiteOffset = dvdePlan != null && dvdePlan.IsValid ? $"0x{dvdePlan.HookCallsiteOffset:X4}" : null,
+                    codeCaveOffset = dvdePlan != null && dvdePlan.IsValid ? $"0x{dvdePlan.CodeCaveFileOffset:X4}" : null,
+                    shmRwVaddr = dvdePlan != null && dvdePlan.IsValid ? $"0x{dvdePlan.ShmRwVaddr:X5}" : null,
                     excludedAudioBridgeTargets = hook.ExcludedAudioBridgeTargets
                 },
                 module2P5Engine = new
@@ -85,25 +96,64 @@ namespace DvBridge
             return 0;
         }
 
-        private static int RunRestorePq(string[] args)
+        private static int RunRestoreAll(string[] args, bool restoreMuseHook)
         {
             string backupPath = GetStringArg(args, "--backup-file") ?? "/tmp/vetro-dv-bridge/pq-backup.bin";
+            string dvdePath = GetStringArg(args, "--dvde-lib") ?? ElfSymbolDiscovery.DefaultDvdeLibPath;
             try
             {
-                if (!File.Exists(backupPath))
+                bool pqRestored = false;
+                int pqWrites = 0;
+                if (File.Exists(backupPath))
                 {
-                    PrintJson(new { ok = true, restored = false, reason = "no-backup-file", backupPath, mmioWrites = 0, ramOnly = true });
-                    return 0;
+                    using var backend = new LinuxDriCard2PqBackend();
+                    pqRestored = Profile5PqEngine.RestoreFromBackupFile(backend, backupPath, out pqWrites);
                 }
 
-                using var backend = new LinuxDriCard2PqBackend();
-                bool restored = Profile5PqEngine.RestoreFromBackupFile(backend, backupPath, out int writes);
-                PrintJson(new { ok = restored, restored, backupPath, mmioWrites = writes, ramOnly = true });
-                return restored ? 0 : 1;
+                bool museRestored = true;
+                string museMsg = "skipped";
+                if (restoreMuseHook)
+                {
+                    using var p5Stub = new PassiveP5PqEngineStub();
+                    using var eng = new MuseVideoHookEngine(new LinuxMuseProcessMemory(), new DvTransformOptions(), p5Stub, dvdePath);
+                    museRestored = eng.RestoreToStock(out museMsg);
+                }
+
+                bool ok = (!File.Exists(backupPath) || pqRestored) && museRestored;
+                PrintJson(new
+                {
+                    ok,
+                    restored = pqRestored || (restoreMuseHook && museRestored),
+                    pqRestored,
+                    museHookRestored = restoreMuseHook && museRestored,
+                    museMessage = museMsg,
+                    backupPath,
+                    mmioWrites = pqWrites,
+                    ramOnly = true
+                });
+                return ok ? 0 : 1;
             }
             catch (Exception ex)
             {
                 PrintJson(new { ok = false, restored = false, backupPath, error = ex.Message });
+                return 1;
+            }
+        }
+
+        private static int RunVerifyStock(string[] args)
+        {
+            string dvdePath = GetStringArg(args, "--dvde-lib") ?? ElfSymbolDiscovery.DefaultDvdeLibPath;
+            try
+            {
+                using var p5Stub = new PassiveP5PqEngineStub();
+                using var eng = new MuseVideoHookEngine(new LinuxMuseProcessMemory(), new DvTransformOptions(), p5Stub, dvdePath);
+                var verify = eng.VerifyStockRxp();
+                PrintJson(verify);
+                return verify.Ok ? 0 : 1;
+            }
+            catch (Exception ex)
+            {
+                PrintJson(new { ok = false, error = ex.Message });
                 return 1;
             }
         }
@@ -286,6 +336,7 @@ namespace DvBridge
                 StripDvRpuNal = GetIntArg(args, "--strip-rpu", 1) != 0,
                 StripProfile7ElNal = GetIntArg(args, "--strip-el", 1) != 0,
                 Profile5Mode = GetStringArg(args, "--profile5-mode") ?? "passthrough",
+                TransportMode = GetStringArg(args, "--transport-mode") ?? "http-proxy",
                 PqBackupFilePath = GetStringArg(args, "--pq-backup-file"),
                 StatusFilePath = GetStringArg(args, "--status-file")
             };

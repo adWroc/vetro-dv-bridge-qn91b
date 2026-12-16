@@ -74,26 +74,31 @@ namespace DvBridge
     }
 
     /// <summary>
-    /// Stage 2 architecture seam: Layer-0A muse-server video pad hook specification.
-    /// Explicitly separated from vetro-audio-bridge (which owns mmpcmsink / audio decoder pads).
-    /// NOT activated in Stage 1 MVP (zero ptrace/process_vm_writev/muse-server edits in Stage 1).
+    /// Stage 2 architecture contract: System-wide Layer-0A Video Hook in muse-server.
+    /// Targets ONLY /prd/usr/lib/openmax/libOMX.SDP.DVDE.Decoder.so.1.1.0 (VIDIOC_QBUF callsite),
+    /// strictly separated from vetro-audio-bridge (which owns libmmfplayer.so, libgstffmpeg.so, libgstmmpcmsink.so).
     /// </summary>
-    internal interface IDvMuseVideoHook
+    internal interface IDvMuseVideoHook : IDisposable
     {
         bool IsSupported { get; }
+        bool IsAttached { get; }
         string TargetElement { get; }
         string TargetPad { get; }
         string ExpectedStreamFormat { get; }
         string[] ExcludedAudioBridgeTargets { get; }
+        string Status { get; }
     }
 
     internal sealed class Stage2MuseVideoHookSkeleton : IDvMuseVideoHook
     {
-        public bool IsSupported => false; // Stage 2 roadmap — Stage 1 uses zero-patch HTTP remux proxy
-        public string TargetElement => "h265parse";
-        public string TargetPad => "src"; // Verified live on S90C: stream-format=hvc1, alignment=au -> omx_uhd_h265dec:sink
-        public string ExpectedStreamFormat => "hvc1";
-        public string[] ExcludedAudioBridgeTargets => new[] { "mmpcmsink", "ffdec_truehd", "ffdec_dca", "audio-bridge" };
+        public bool IsSupported => false; // Passive in http-proxy mode (zero muse-server patches)
+        public bool IsAttached => false;
+        public string TargetElement => "libOMX.SDP.DVDE.Decoder.so";
+        public string TargetPad => "SDP_DvdeDec_InputBufferProcess:VIDIOC_QBUF";
+        public string ExpectedStreamFormat => "byte-stream";
+        public string[] ExcludedAudioBridgeTargets => new[] { "libmmfplayer.so", "libgstffmpeg.so", "libgstmmpcmsink.so", "mmpcmsink" };
+        public string Status => "stage2-standby-http-proxy-mode";
+        public void Dispose() { }
     }
 
     /// <summary>

@@ -45,15 +45,19 @@ function renderPage(opts) {
         '<label>Idle Auto-Exit (s) <input type="number" id="idleTimeoutSec" min="5" max="120" style="width:72px"></label></div>\n' +
         '<div class="row"><label><input type="checkbox" id="stripDvRpu"> Strip UNSPEC62 (DV RPU) after ST 2094-40 injection</label>\n' +
         '<label><input type="checkbox" id="stripProfile7El"> Strip UNSPEC63 (Profile 7 EL) for clean BL</label></div>\n' +
+        '<div class="row"><label>Transport Mode <select id="transportMode">' +
+        '<option value="http-proxy">Stage 1: On-Demand HTTP Proxy :47626 (default — 0 muse-server patches, 0 MB idle)</option>' +
+        '<option value="layer0a-muse">Stage 2: System-Wide Layer-0A (muse-server DVDE hook for Nuvio/Plex/Jellyfin/USB/DLNA + :47626 fallback)</option>' +
+        '</select></label></div>\n' +
         '<div class="row"><label>Module TOP 2 (Profile 5 IPTPQc2) <select id="profile5Mode">' +
         '<option value="passthrough">Passthrough (default — 0 MMIO writes)</option>' +
         '<option value="pq-bridge">PQ Bridge Opt-In (SPS VUI 9/16/9 + DE_XVYCC Q3.13 + WCR_MAIN 17&sup3; + ExecStopPost 1:1 restore)</option>' +
         '</select></label></div>\n' +
-        '<div class="row"><button class="pri" id="btnSave">Save Config</button><button id="btnPreflight">Preflight</button><button id="btnSelfTest">Self-Test</button><button id="btnStop">Stop Helper &amp; Clean /tmp</button><button id="btnDiag">Diagnostics</button></div></div>\n' +
+        '<div class="row"><button class="pri" id="btnSave">Save Config</button><button id="btnPreflight">Preflight</button><button id="btnSelfTest">Self-Test</button><button id="btnVerifyStock">Verify Stock</button><button id="btnStop">Stop &amp; Restore Stock</button><button id="btnDiag">Diagnostics</button></div></div>\n' +
         '<div class="card"><h2>URL Probe (MKV / MP4)</h2><div class="row"><input type="text" id="probeUrl" placeholder="http://192.168.1.x:port/movie.mkv"><button id="btnProbe">Probe DV</button></div><pre id="probeOut">(enter an HTTP/HTTPS MKV or MP4 stream URL to inspect DV profile &amp; RPU metadata)</pre></div>\n' +
         '<div class="card"><h2>Architecture Roadmap (Ready Seams)</h2><div class="grid">\n' +
         '<div class="kv"><b>Module TOP 1 (Active)</b><span>P8.1 / P7 MEL &amp; FEL-BL &rarr; ST 2094-40</span></div>\n' +
-        '<div class="kv"><b>Stage 2 Hook (Reserved)</b><span>Layer-0A h265parse:src (isolated from audio-bridge)</span></div>\n' +
+        '<div class="kv"><b>Stage 2 Hook (Ready)</b><span>Layer-0A libOMX.SDP.DVDE.Decoder.so (0% audio-bridge collision)</span></div>\n' +
         '<div class="kv"><b>Module TOP 2 (Opt-In)</b><span>Profile 5 IPTPQc2 DE_XVYCC Q3.13 + WCR_MAIN 17&sup3;</span></div>\n' +
         '</div></div>\n' +
         '<div class="card"><h2>Recent Logs</h2><pre id="logs"></pre></div>\n' +
@@ -71,6 +75,7 @@ function renderPage(opts) {
         '  $("idleTimeoutSec").value=String(s.config.idleTimeoutSec||15);\n' +
         '  $("stripDvRpu").checked=s.config.stripDvRpu!==false;\n' +
         '  $("stripProfile7El").checked=s.config.stripProfile7El!==false;\n' +
+        '  $("transportMode").value=String(s.config.transportMode||"http-proxy");\n' +
         '  $("profile5Mode").value=String(s.config.profile5Mode||"passthrough");\n' +
         '  var c=s.coexistence||{};\n' +
         '  $("metrics").innerHTML=\n' +
@@ -93,11 +98,13 @@ function renderPage(opts) {
         '    idleTimeoutSec:parseInt($("idleTimeoutSec").value,10),\n' +
         '    stripDvRpu:$("stripDvRpu").checked,\n' +
         '    stripProfile7El:$("stripProfile7El").checked,\n' +
+        '    transportMode:$("transportMode").value,\n' +
         '    profile5Mode:$("profile5Mode").value\n' +
         '  })}).then(function(r){render(r);setMsg("Saved.");}).catch(function(e){setMsg("Save failed: "+e);});\n' +
         '};\n' +
         '$("btnPreflight").onclick=function(){setMsg("Running preflight...");api("preflight",{method:"POST"}).then(function(r){render(r.status);$("probeOut").textContent=JSON.stringify(r.preflight,null,2);setMsg("Preflight done.");});};\n' +
         '$("btnSelfTest").onclick=function(){setMsg("Running self-test...");api("self-test",{method:"POST"}).then(function(r){render(r.status);$("probeOut").textContent=JSON.stringify(r.selfTest,null,2);setMsg(r.ok?"Self-test PASS":"Self-test FAIL");});};\n' +
+        '$("btnVerifyStock").onclick=function(){setMsg("Verifying 1:1 r-xp stock SHA-256...");api("verify-stock",{method:"POST"}).then(function(r){render(r.status);$("probeOut").textContent=JSON.stringify(r.verifyStock,null,2);setMsg(r.ok?"Stock r-xp 1:1 PASS":"Modified/mismatch");});};\n' +
         '$("btnStop").onclick=function(){setMsg("Stopping helper...");api("stop",{method:"POST"}).then(function(r){render(r.status);setMsg("Helper stopped & /tmp cleaned.");});};\n' +
         '$("btnDiag").onclick=function(){setMsg("Collecting read-only diagnostics...");api("diagnostics/report",{method:"POST"}).then(function(r){$("probeOut").textContent=r.report||JSON.stringify(r);setMsg("Diagnostics ready ("+(r.bytes||0)+" B).");});};\n' +
         '$("btnProbe").onclick=function(){var u=$("probeUrl").value.trim();if(!u)return;setMsg("Probing...");api("probe",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({url:u})}).then(function(r){$("probeOut").textContent=JSON.stringify(r.probe||r,null,2);setMsg(r.ok?"Probe OK":"Probe error");});};\n' +
