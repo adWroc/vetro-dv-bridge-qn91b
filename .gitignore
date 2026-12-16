@@ -1,0 +1,9 @@
+helper/bin/
+helper/obj/
+tests/bin/
+tests/obj/
+dist/
+*.tmp
+*.log
+.vs/
+node_modules/

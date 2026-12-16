@@ -1,0 +1,12 @@
+{
+  "id": "dv-bridge",
+  "name": "Dolby Vision Bridge",
+  "version": "0.1.0-beta.1",
+  "apiVersion": 1,
+  "permissions": ["exec"],
+  "main": "index.js",
+  "description": "On-demand RAM-only DV P8.1/P7 MEL & FEL-BL -> native hardware HDR10+ (ST 2094-40) zero-reencode bridge (0 idle RAM, 0 MMIO writes) for Samsung Tizen 9.",
+  "ui": {
+    "label": "DV Bridge"
+  }
+}
