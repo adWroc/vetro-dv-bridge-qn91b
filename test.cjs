@@ -94,16 +94,16 @@ function main() {
     chain = chain.then(function () {
         return run('N3: Local-only address guard (loopback + own LAN allowed, foreign rejected)', function () {
             addressLib._setInterfacesProviderForTest(function () {
-                return { eth0: [{ address: '192.168.1.10', family: 'IPv4' }] };
+                return { eth0: [{ address: '192.0.2.10', family: 'IPv4' }] };
             });
             assert.strictEqual(addressLib.isLocal('127.0.0.1'), true);
             assert.strictEqual(addressLib.isLocal('::ffff:127.0.0.1'), true);
             assert.strictEqual(addressLib.isLocal('::1'), true);
-            assert.strictEqual(addressLib.isLocal('192.168.1.10'), true);
-            assert.strictEqual(addressLib.isLocal('::ffff:192.168.1.10'), true);
-            assert.strictEqual(addressLib.isLocal('192.168.1.99'), false);
+            assert.strictEqual(addressLib.isLocal('192.0.2.10'), true);
+            assert.strictEqual(addressLib.isLocal('::ffff:192.0.2.10'), true);
+            assert.strictEqual(addressLib.isLocal('192.0.2.99'), false);
             assert.strictEqual(addressLib.isLocal('8.8.8.8'), false);
-            assert.strictEqual(addressLib.primaryLanIpv4(), '192.168.1.10');
+            assert.strictEqual(addressLib.primaryLanIpv4(), '192.0.2.10');
             addressLib._setInterfacesProviderForTest(null);
         });
     });
@@ -169,7 +169,7 @@ function main() {
                 },
                 execute: function () { return Promise.resolve({ exit_code: 0, stdout: 'EXTRACTED_BYTES=1000\nUNIT_STOPPED=inactive\n' }); }
             });
-            assert.strictEqual(pluginFactory._validateSourceUrl('http://192.168.1.5/movie.mkv').ok, true);
+            assert.strictEqual(pluginFactory._validateSourceUrl('http://192.0.2.5/movie.mkv').ok, true);
             assert.strictEqual(pluginFactory._validateSourceUrl('file:///etc/passwd').ok, false);
             assert.strictEqual(pluginFactory._validateSourceUrl('javascript:alert(1)').ok, false);
 
