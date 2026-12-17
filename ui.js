@@ -10,7 +10,7 @@ function escHtml(s) {
 
 function renderPage(opts) {
     opts = opts || {};
-    var ver = escHtml(opts.version || '0.1.0-beta.1');
+    var ver = escHtml(opts.version || '0.1.0-beta.2');
     return '<!doctype html>\n' +
         '<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">\n' +
         '<title>Dolby Vision Bridge v' + ver + '</title>\n' +
@@ -78,15 +78,24 @@ function renderPage(opts) {
         '  $("transportMode").value=String(s.config.transportMode||"http-proxy");\n' +
         '  $("profile5Mode").value=String(s.config.profile5Mode||"passthrough");\n' +
         '  var c=s.coexistence||{};\n' +
+        '  var ht=s.helperTelemetry||{};\n' +
+        '  var s2=ht.stage2Telemetry||{};\n' +
+        '  var lastProf=ht.lastProfile||s2.lastProfile||"none";\n' +
+        '  var hookLbl=ht.stage2HookActive?("Attached (pid "+(s2.musePid||"?")+")"):(s.config.transportMode==="layer0a-muse"?"Standby/Waiting":"HTTP Proxy Only");\n' +
+        '  var fSeen=s2.framesSeen||0;\n' +
+        '  var fRew=s2.framesDvRewritten||ht.framesInjectedHdr10Plus||0;\n' +
         '  $("metrics").innerHTML=\n' +
         '    kv("Proxy",s.proxyListening?(":"+s.listenPort+" (local-only)"):"Stopped")+\n' +
         '    kv("Helper Unit",s.helperUnitState||"inactive")+\n' +
-        '    kv("Streams (Active/Total)",(s.activeStreams||0)+" / "+(s.totalStreamsServed||0))+\n' +
+        '    kv("Stage 2 Hook",hookLbl)+\n' +
+        '    kv("Last DV Profile",lastProf)+\n' +
+        '    kv("Frames (Seen / Rewritten)",fSeen+" / "+fRew)+\n' +
+        '    kv("Profile 5 PQ / MMIO",(ht.module2P5Status||s.config.profile5Mode||"passthrough")+" ("+(ht.mmioWrites||0)+")")+\n' +
         '    kv("Audio Bridge",c.audioBridge||"inactive")+\n' +
-        '    kv("Spatial Bridge",c.spatialBridge||"inactive")+\n' +
-        '    kv("LLDV Bridge",c.lldvBridge||"inactive");\n' +
+        '    kv("Spatial / LLDV",(c.spatialBridge||"inactive")+" / "+(c.lldvBridge||"inactive"));\n' +
         '  $("logs").textContent=(s.logs||[]).join("\\n")||"(no logs yet)";\n' +
-        '  setMsg(s.lastError?("Error: "+s.lastError):("Endpoint: "+(s.endpointUrl||"")));\n' +
+        '  var p5Warn=(lastProf==="dv-p5-iptpqc2"&&s.config.profile5Mode==="passthrough")?"WARN: Profile 5 detected in passthrough (purple/green) — switch Module TOP 2 to PQ Bridge Opt-In and Save Config!":null;\n' +
+        '  setMsg(s.lastError?("Error: "+s.lastError):(p5Warn||("Endpoint: "+(s.endpointUrl||""))));\n' +
         '}\n' +
         'function load(){api("status").then(render).catch(function(e){setMsg("Load error: "+e);});}\n' +
         '$("btnSave").onclick=function(){\n' +

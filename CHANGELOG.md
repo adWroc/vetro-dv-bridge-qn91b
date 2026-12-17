@@ -2,6 +2,14 @@
 
 All notable changes to `vetro-dv-bridge` will be documented in this file.
 
+## [0.1.0-beta.2] - 2026-12-17
+
+### Fixed
+- **Stage 2 Layer-0A Profile 5 SPS VUI preservation:** Preserved cached patched `9/16/9` SPS across non-IDR P/B-frame shot changes in `MuseVideoHookEngine` (previously `OffCachedSpsLen` was overwritten with `0` on non-SPS RPU misses), and added an in-cave check in `Thumb2VideoHookEmitter` to trigger a one-time IPC miss when an IDR brings an SPS while `OffCachedSpsLen == 0`.
+- **Faster Profile 5 `avocd` transition guard:** Boosted `Profile5PqEngine` watchdog to `4 Hz` (`250 ms`) during the first 6 seconds after activation (`1 Hz` thereafter) so `DE_XVYCC` Q3.13 + shadow `WCR_MAIN` 17³ LUT recover rapidly from SDR→HDR10 transitions.
+- **Live Stage 2 telemetry in `status.json` & UI:** Folded Stage 2 `framesSeen`, `framesDvRewritten`, `lastProfile`, `stage2HookActive`, and `stage2Telemetry` into both `/internal/health` and BOM-free `status.json` (auto-refreshed every 1 s when counters/state change), and exposed live Stage 2 + Profile 5 status tiles and a passthrough warning banner in `ui.js`.
+- **Eliminated stale `helperUnitState: "inactive"` after UI actions:** Refreshed live systemd status via `helper.readStatus()` after `POST /config`, `POST /preflight`, `POST /self-test`, and `POST /verify-stock`.
+
 ## [0.1.0-beta.1] - 2026-12-17
 
 ### Added

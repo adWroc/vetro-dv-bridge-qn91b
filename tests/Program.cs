@@ -661,8 +661,26 @@ static class TestRunner
             mockMuse.ReadMemory(mockMuse.Pid, shmAbs, respHdr, respHdr.Length);
             Assert(MuseVideoHookEngine.ReadU32(respHdr, DvHookShmLayout.OffRespSeq) == 2u, "RespSeq == 2");
             Assert(MuseVideoHookEngine.ReadU32(respHdr, DvHookShmLayout.OffCachedProfileKind) == (uint)DvProfileKind.Profile5IptPqc2, "Profile 5 detected");
-            Assert(MuseVideoHookEngine.ReadU32(respHdr, DvHookShmLayout.OffCachedSpsLen) > 20, "Patched Profile 5 SPS written to SHM");
+            uint patchedSpsLen = MuseVideoHookEngine.ReadU32(respHdr, DvHookShmLayout.OffCachedSpsLen);
+            Assert(patchedSpsLen > 20, "Patched Profile 5 SPS written to SHM");
             Assert(pqEngine.IsActive && !mockPqHw.MatchesTargetRegs(origPqRegs), "Profile 5 PQ engine activated DE_XVYCC + shadow WCR_MAIN");
+
+            // 3b. Simulate subsequent Profile 5 P-frame shot change (spsLen == 0, different RPU hash) -> MUST preserve CachedSpsLen!
+            byte[] rpuP5Shot2 = DvRpuParser.BuildSyntheticRpuNal(80, 3200, 1900, profile5: true);
+            uint hashP5Shot2 = Thumb2VideoHookEmitter.ComputeFnv1a32(rpuP5Shot2, 0, rpuP5Shot2.Length);
+            mockMuse.WriteMemory(mockMuse.Pid, shmAbs + DvHookShmLayout.OffReqRpuBuf, rpuP5Shot2, rpuP5Shot2.Length);
+            MuseVideoHookEngine.WriteU32(reqMeta, 0, hashP5Shot2);
+            MuseVideoHookEngine.WriteU32(reqMeta, 4, (uint)rpuP5Shot2.Length);
+            MuseVideoHookEngine.WriteU32(reqMeta, 8, 0u); // P-frame: no SPS in AU
+            MuseVideoHookEngine.WriteU32(reqMeta, 12, 0u);
+            mockMuse.WriteMemory(mockMuse.Pid, shmAbs + DvHookShmLayout.OffReqRpuHash, reqMeta, reqMeta.Length);
+            byte[] seq3 = new byte[4]; MuseVideoHookEngine.WriteU32(seq3, 0, 3u);
+            mockMuse.WriteMemory(mockMuse.Pid, shmAbs + DvHookShmLayout.OffReqSeq, seq3, 4);
+
+            Assert(hook.ProcessMailboxTick(), "Mailbox processed Profile 5 P-frame shot change");
+            mockMuse.ReadMemory(mockMuse.Pid, shmAbs, respHdr, respHdr.Length);
+            Assert(MuseVideoHookEngine.ReadU32(respHdr, DvHookShmLayout.OffRespSeq) == 3u, "RespSeq == 3");
+            Assert(MuseVideoHookEngine.ReadU32(respHdr, DvHookShmLayout.OffCachedSpsLen) == patchedSpsLen, "Patched Profile 5 SPS preserved across P-frame shot changes");
 
             // 4. VerifyStockRxp while patched MUST report modified, then RestoreToStock MUST restore 1:1 bit-exact!
             var whilePatched = hook.VerifyStockRxp();

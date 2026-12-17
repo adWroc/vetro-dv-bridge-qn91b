@@ -7,7 +7,7 @@ var helperLib = require('./helper-manager.js');
 var diagnostics = require('./diagnostics.js');
 var ui = require('./ui.js');
 
-var VERSION = '0.1.0-beta.1';
+var VERSION = '0.1.0-beta.2';
 var MAX_BODY = 16384;
 var MAX_SOURCE_URL = 2048;
 
@@ -380,6 +380,13 @@ module.exports = function (ctx) {
         };
     }
 
+    function refreshStatus() {
+        if (typeof ctx.execute !== 'function') return Promise.resolve();
+        return helper.readStatus().then(function (st) {
+            lastStatus = st;
+        }).catch(function () {});
+    }
+
     function applyConfigLifecycle(cfg) {
         if (!running) return Promise.resolve();
         if (cfg.enabled) {
@@ -391,6 +398,8 @@ module.exports = function (ctx) {
                     });
                 }
                 helper.stageBinaryInBackground();
+            }).then(function () {
+                return refreshStatus();
             }).catch(function (err) {
                 lastError = String(err && err.message || err);
                 log('failed to start proxy: ' + lastError);
@@ -400,6 +409,8 @@ module.exports = function (ctx) {
             if (typeof ctx.execute === 'function') {
                 return helper.stopHelper().catch(function () {});
             }
+        }).then(function () {
+            return refreshStatus();
         });
     }
 
@@ -450,10 +461,7 @@ module.exports = function (ctx) {
             }
 
             if (method === 'GET' && clean === 'status') {
-                var refresh = typeof ctx.execute === 'function'
-                    ? helper.readStatus().then(function (st) { lastStatus = st; }).catch(function () {})
-                    : Promise.resolve();
-                refresh.then(function () { sendJson(res, 200, buildStatusPayload()); });
+                refreshStatus().then(function () { sendJson(res, 200, buildStatusPayload()); });
                 return true;
             }
 
@@ -484,10 +492,14 @@ module.exports = function (ctx) {
                                     });
                                 }
                             }).then(function () {
+                                return refreshStatus();
+                            }).then(function () {
                                 sendJson(res, 200, buildStatusPayload());
                             });
                         }
-                        sendJson(res, 200, buildStatusPayload());
+                        return refreshStatus().then(function () {
+                            sendJson(res, 200, buildStatusPayload());
+                        });
                     });
                 }).catch(function (err) {
                     sendJson(res, 400, { ok: false, error: String(err && err.message || err) });
@@ -502,7 +514,9 @@ module.exports = function (ctx) {
                         lastPreflight = resObj;
                         lastError = null;
                         log('preflight OK (module1Ready=' + Boolean(resObj && resObj.module1Ready) + ')');
-                        sendJson(res, 200, { ok: true, preflight: resObj, status: buildStatusPayload() });
+                        return refreshStatus().then(function () {
+                            sendJson(res, 200, { ok: true, preflight: resObj, status: buildStatusPayload() });
+                        });
                     });
                 }).catch(function (err) {
                     lastError = String(err && err.message || err);
@@ -518,7 +532,9 @@ module.exports = function (ctx) {
                         lastSelfTest = resObj;
                         lastError = null;
                         log('self-test ' + (resObj && resObj.ok ? 'PASS' : 'FAIL'));
-                        sendJson(res, 200, { ok: Boolean(resObj && resObj.ok), selfTest: resObj, status: buildStatusPayload() });
+                        return refreshStatus().then(function () {
+                            sendJson(res, 200, { ok: Boolean(resObj && resObj.ok), selfTest: resObj, status: buildStatusPayload() });
+                        });
                     });
                 }).catch(function (err) {
                     lastError = String(err && err.message || err);
@@ -560,7 +576,9 @@ module.exports = function (ctx) {
             if (method === 'POST' && clean === 'verify-stock') {
                 serial(function () {
                     return helper.runVerifyStock().then(function (v) {
-                        sendJson(res, 200, { ok: Boolean(v && v.ok), verifyStock: v, status: buildStatusPayload() });
+                        return refreshStatus().then(function () {
+                            sendJson(res, 200, { ok: Boolean(v && v.ok), verifyStock: v, status: buildStatusPayload() });
+                        });
                     });
                 }).catch(function (err) {
                     sendJson(res, 500, { ok: false, error: String(err && err.message || err) });

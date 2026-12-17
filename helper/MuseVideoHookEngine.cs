@@ -89,6 +89,8 @@ namespace DvBridge
         private uint _lastObservedFramesSeen;
         private long _lastFrameSeenTicks;
         private long _lastP5FrameTicks;
+        private long _p5ActivatedAtTicks;
+        private int _lastCachedP5SpsLen;
         private bool _p5ActivatedByHook;
         private string _lastProfile = "none";
         private string _status = "stage2-standby";
@@ -277,6 +279,7 @@ namespace DvBridge
                 _lastObservedActivity = 0;
                 _lastObservedFramesSeen = 0;
                 _lastFrameSeenTicks = 0;
+                _lastCachedP5SpsLen = 0;
                 _status = $"stage2-attached (pid={pid}, base=0x{loadBase:X8}, callsite=0x{_plan.HookCallsiteOffset:X4}, cave={_payload.CodeCaveBytes.Length}B)";
                 message = "attached";
                 return true;
@@ -394,13 +397,16 @@ namespace DvBridge
                                     if (_p5Engine.TryActivateProfile5(mat, lut))
                                     {
                                         _p5ActivatedByHook = true;
-                                        Interlocked.Exchange(ref _lastP5FrameTicks, DateTime.UtcNow.Ticks);
+                                        long nowT = DateTime.UtcNow.Ticks;
+                                        Interlocked.Exchange(ref _lastP5FrameTicks, nowT);
+                                        Interlocked.Exchange(ref _p5ActivatedAtTicks, nowT);
                                     }
                                 }
                             }
                         }
                         else if (prof == DvProfileKind.Profile81 || prof == DvProfileKind.Profile7Mel || prof == DvProfileKind.Profile7FelBl)
                         {
+                            _lastCachedP5SpsLen = 0;
                             if (_p5ActivatedByHook)
                             {
                                 _p5Engine.RestoreDefault();
@@ -411,21 +417,35 @@ namespace DvBridge
                             if (seiNal.Length + 4 <= DvHookShmLayout.MaxCachedSeiBytes)
                                 seiWithSc = PrependStartCode4(seiNal);
                         }
+                        else
+                        {
+                            _lastCachedP5SpsLen = 0;
+                        }
                     }
                 }
             }
 
             // Write cached payload buffers FIRST, then metadata fields, and finally RespSeq = reqSeq!
+            // Preserve the last patched Profile 5 SPS across non-IDR shot changes so subsequent IDRs stay 9/16/9!
             if (seiWithSc.Length > 0)
                 _proc.WriteMemory(pid, shmAbs + DvHookShmLayout.OffCachedSeiBuf, seiWithSc, seiWithSc.Length);
+            int effectiveSpsLen = spsWithSc.Length;
             if (spsWithSc.Length > 0)
+            {
                 _proc.WriteMemory(pid, shmAbs + DvHookShmLayout.OffCachedSpsBuf, spsWithSc, spsWithSc.Length);
+                if (prof == DvProfileKind.Profile5IptPqc2)
+                    _lastCachedP5SpsLen = spsWithSc.Length;
+            }
+            else if (prof == DvProfileKind.Profile5IptPqc2 && _opts.EnableProfile5VuiPatch && _lastCachedP5SpsLen > 0)
+            {
+                effectiveSpsLen = _lastCachedP5SpsLen;
+            }
 
             byte[] metaBlock = new byte[20];
             WriteU32(metaBlock, 0, reqHash);
             WriteU32(metaBlock, 4, (uint)rpuLen);
             WriteU32(metaBlock, 8, (uint)seiWithSc.Length);
-            WriteU32(metaBlock, 12, (uint)spsWithSc.Length);
+            WriteU32(metaBlock, 12, (uint)effectiveSpsLen);
             WriteU32(metaBlock, 16, (uint)prof);
             _proc.WriteMemory(pid, shmAbs + DvHookShmLayout.OffCachedRpuHash, metaBlock, metaBlock.Length);
 
@@ -646,12 +666,19 @@ namespace DvBridge
                     try { await Task.Delay(delayMs, ct); } catch (OperationCanceledException) { break; }
                 }
 
-                // True 1 Hz watchdog for active Profile 5 PQ bridge
+                // Fast 4 Hz (250 ms) Profile 5 PQ watchdog during first 6 s (catches avocd SDR->HDR transition quickly), then 1 Hz
                 long nowTicks = DateTime.UtcNow.Ticks;
-                if (_p5ActivatedByHook && (nowTicks - lastWdTicks) >= TimeSpan.TicksPerSecond)
+                if (_p5ActivatedByHook)
                 {
-                    lastWdTicks = nowTicks;
-                    try { _p5Engine.CheckWatchdogTick(); } catch { }
+                    long actAt = Interlocked.Read(ref _p5ActivatedAtTicks);
+                    long wdInterval = (nowTicks - actAt) < (6 * TimeSpan.TicksPerSecond)
+                        ? (TimeSpan.TicksPerSecond / 4)
+                        : TimeSpan.TicksPerSecond;
+                    if ((nowTicks - lastWdTicks) >= wdInterval)
+                    {
+                        lastWdTicks = nowTicks;
+                        try { _p5Engine.CheckWatchdogTick(); } catch { }
+                    }
                 }
             }
         }
@@ -677,6 +704,7 @@ namespace DvBridge
             _lastHandledSeq = 0;
             _lastObservedFramesSeen = 0;
             _lastFrameSeenTicks = 0;
+            _lastCachedP5SpsLen = 0;
             _status = status;
         }
 

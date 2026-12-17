@@ -1,7 +1,7 @@
 {
   "id": "dv-bridge",
   "name": "Dolby Vision Bridge",
-  "version": "0.1.0-beta.1",
+  "version": "0.1.0-beta.2",
   "apiVersion": 1,
   "permissions": ["exec"],
   "main": "index.js",

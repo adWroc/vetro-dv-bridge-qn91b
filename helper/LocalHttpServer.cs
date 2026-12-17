@@ -39,6 +39,7 @@ namespace DvBridge
             Timeout = TimeSpan.FromSeconds(45)
         };
 
+        private static readonly UTF8Encoding Utf8NoBom = new UTF8Encoding(false);
         private static readonly JsonSerializerOptions JsonOpts = new JsonSerializerOptions
         {
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -156,16 +157,33 @@ namespace DvBridge
         {
             int timeoutSec = Math.Clamp(_opts.IdleTimeoutSec, 2, 300);
             int wdTick = 0;
+            string lastStatusSig = "";
             while (!ct.IsCancellationRequested)
             {
                 try { await Task.Delay(500, ct); } catch (OperationCanceledException) { break; }
+                bool isOneSecTick = (++wdTick & 1) == 0;
                 // 1 Hz Module TOP 2 picture-mode watchdog while Profile 5 stream is active
-                if ((++wdTick & 1) == 0 && Volatile.Read(ref _activeP5Streams) > 0 && _p5Engine.IsActive)
+                if (isOneSecTick && Volatile.Read(ref _activeP5Streams) > 0 && _p5Engine.IsActive)
                 {
                     try { _p5Engine.CheckWatchdogTick(); } catch { }
                 }
-                // In Layer-0A system-wide mode keep watcher alive until explicit stop/mode-switch
-                if (_liveStage2Engine != null || Volatile.Read(ref _activeRequests) > 0)
+                // In Layer-0A system-wide mode keep watcher alive and publish live Stage 2 telemetry to status.json
+                if (_liveStage2Engine != null)
+                {
+                    TouchActivity();
+                    if (isOneSecTick)
+                    {
+                        var st2 = _liveStage2Engine.ReadTelemetry();
+                        string sig = $"{st2.Attached}|{st2.FramesSeen}|{st2.FramesDvRewritten}|{st2.LastProfile}|{_p5Engine.Status}|{_p5Engine.MmioWriteCount}";
+                        if (!string.Equals(sig, lastStatusSig, StringComparison.Ordinal))
+                        {
+                            lastStatusSig = sig;
+                            WriteStatusFile("active");
+                        }
+                    }
+                    continue;
+                }
+                if (Volatile.Read(ref _activeRequests) > 0)
                 {
                     TouchActivity();
                     continue;
@@ -238,29 +256,40 @@ namespace DvBridge
             }
         }
 
-        private object BuildHealthPayload() => new
+        private object BuildHealthPayload()
         {
-            ok = true,
-            state = "active",
-            port = _boundPort,
-            activeRequests = Volatile.Read(ref _activeRequests),
-            totalServed = Volatile.Read(ref _totalServed),
-            targetPeakNits = _opts.TargetPeakNits,
-            stripDvRpuNal = _opts.StripDvRpuNal,
-            stripProfile7ElNal = _opts.StripProfile7ElNal,
-            framesInjectedHdr10Plus = Interlocked.Read(ref _totalFramesInjected),
-            elNalsStripped = Interlocked.Read(ref _totalElStripped),
-            profile5FramesSeen = Interlocked.Read(ref _totalProfile5Seen),
-            lastProfile = _lastProfile,
-            stage2HookTarget = $"{_stage2Hook.TargetElement}:{_stage2Hook.TargetPad}",
-            stage2HookActive = _stage2Hook.IsAttached,
-            stage2HookStatus = _stage2Hook.Status,
-            stage2Telemetry = _liveStage2Engine?.ReadTelemetry(),
-            transportMode = _opts.TransportMode,
-            module2P5Status = _p5Engine.Status,
-            mmioWrites = _p5Engine.MmioWriteCount,
-            ramOnly = true
-        };
+            var st2 = _liveStage2Engine?.ReadTelemetry();
+            long stage2Hdr10p = (st2 != null && !string.Equals(st2.LastProfile, "dv-p5-iptpqc2", StringComparison.Ordinal))
+                ? st2.FramesDvRewritten : 0;
+            long stage2P5Seen = (st2 != null && string.Equals(st2.LastProfile, "dv-p5-iptpqc2", StringComparison.Ordinal))
+                ? st2.FramesSeen : 0;
+            string effectiveProfile = (st2 != null && !string.IsNullOrEmpty(st2.LastProfile) && st2.LastProfile != "none")
+                ? st2.LastProfile : _lastProfile;
+
+            return new
+            {
+                ok = true,
+                state = "active",
+                port = _boundPort,
+                activeRequests = Volatile.Read(ref _activeRequests),
+                totalServed = Volatile.Read(ref _totalServed),
+                targetPeakNits = _opts.TargetPeakNits,
+                stripDvRpuNal = _opts.StripDvRpuNal,
+                stripProfile7ElNal = _opts.StripProfile7ElNal,
+                framesInjectedHdr10Plus = Interlocked.Read(ref _totalFramesInjected) + stage2Hdr10p,
+                elNalsStripped = Interlocked.Read(ref _totalElStripped),
+                profile5FramesSeen = Interlocked.Read(ref _totalProfile5Seen) + stage2P5Seen,
+                lastProfile = effectiveProfile,
+                stage2HookTarget = $"{_stage2Hook.TargetElement}:{_stage2Hook.TargetPad}",
+                stage2HookActive = _stage2Hook.IsAttached,
+                stage2HookStatus = _stage2Hook.Status,
+                stage2Telemetry = st2,
+                transportMode = _opts.TransportMode,
+                module2P5Status = _p5Engine.Status,
+                mmioWrites = _p5Engine.MmioWriteCount,
+                ramOnly = true
+            };
+        }
 
         private async Task HandleProbeAsync(NetworkStream ns, ParsedRequest req, bool headOnly)
         {
@@ -477,6 +506,14 @@ namespace DvBridge
             if (string.IsNullOrWhiteSpace(_opts.StatusFilePath)) return;
             try
             {
+                var st2 = _liveStage2Engine?.ReadTelemetry();
+                long stage2Hdr10p = (st2 != null && !string.Equals(st2.LastProfile, "dv-p5-iptpqc2", StringComparison.Ordinal))
+                    ? st2.FramesDvRewritten : 0;
+                long stage2P5Seen = (st2 != null && string.Equals(st2.LastProfile, "dv-p5-iptpqc2", StringComparison.Ordinal))
+                    ? st2.FramesSeen : 0;
+                string effectiveProfile = (st2 != null && !string.IsNullOrEmpty(st2.LastProfile) && st2.LastProfile != "none")
+                    ? st2.LastProfile : _lastProfile;
+
                 string json = JsonSerializer.Serialize(new
                 {
                     state,
@@ -484,16 +521,20 @@ namespace DvBridge
                     activeRequests = Volatile.Read(ref _activeRequests),
                     totalServed = Volatile.Read(ref _totalServed),
                     targetPeakNits = _opts.TargetPeakNits,
-                    framesInjectedHdr10Plus = Interlocked.Read(ref _totalFramesInjected),
+                    transportMode = _opts.TransportMode,
+                    framesInjectedHdr10Plus = Interlocked.Read(ref _totalFramesInjected) + stage2Hdr10p,
                     elNalsStripped = Interlocked.Read(ref _totalElStripped),
-                    profile5FramesSeen = Interlocked.Read(ref _totalProfile5Seen),
-                    lastProfile = _lastProfile,
+                    profile5FramesSeen = Interlocked.Read(ref _totalProfile5Seen) + stage2P5Seen,
+                    lastProfile = effectiveProfile,
+                    stage2HookActive = _stage2Hook.IsAttached,
+                    stage2HookStatus = _stage2Hook.Status,
+                    stage2Telemetry = st2,
                     module2P5Status = _p5Engine.Status,
                     mmioWrites = _p5Engine.MmioWriteCount,
                     updatedUtc = DateTime.UtcNow.ToString("O")
                 }, JsonOpts);
                 string tmp = _opts.StatusFilePath + ".tmp";
-                File.WriteAllText(tmp, json + "\n", Encoding.UTF8);
+                File.WriteAllText(tmp, json + "\n", Utf8NoBom);
                 File.Move(tmp, _opts.StatusFilePath, overwrite: true);
             }
             catch { }

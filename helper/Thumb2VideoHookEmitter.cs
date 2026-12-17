@@ -411,6 +411,21 @@ namespace DvBridge
             EmitCmpReg(1, 0);
             EmitBCondW(1 /* NE */, "CacheMiss");
 
+            // If Profile 5 IDR carries an SPS and CachedSpsLen is still 0 (e.g. earlier non-IDR cached same RPU),
+            // trigger a single CacheMiss so C# patches and caches the 9/16/9 SPS VUI!
+            EmitTstImmW(7, DvHookShmLayout.FlagEnableProfile5Vui);
+            EmitBCondW(0 /* EQ */, "CacheHitOk");
+            EmitLdrSp(1, LocSpsLen);
+            EmitCmpImm(1, 0);
+            EmitBCondW(0 /* EQ */, "CacheHitOk");
+            EmitLdrImmW(1, 4, DvHookShmLayout.OffCachedProfileKind);
+            EmitCmpImm(1, (int)DvProfileKind.Profile5IptPqc2);
+            EmitBCondW(1 /* NE */, "CacheHitOk");
+            EmitLdrImmW(1, 4, DvHookShmLayout.OffCachedSpsLen);
+            EmitCmpImm(1, 0);
+            EmitBCondW(0 /* EQ */, "CacheMiss");
+
+            Label("CacheHitOk");
             // Cache Hit! (0 IPC, ~5 us)
             EmitLdrImmW(1, 4, DvHookShmLayout.OffFramesCacheHit);
             EmitAddsImm(1, 1);

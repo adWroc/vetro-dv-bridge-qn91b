@@ -143,7 +143,7 @@ function main() {
 
     chain = chain.then(function () {
         return run('N5: UI & Diagnostics read-only report generation', function () {
-            var html = uiLib.renderPage({ version: '0.1.0-beta.1' });
+            var html = uiLib.renderPage({ version: '0.1.0-beta.2' });
             assert(html.indexOf('Dolby Vision Bridge') >= 0);
             assert(html.indexOf('Target Peak Nits') >= 0);
             assert(html.indexOf('Profile 5 IPTPQc2') >= 0);
@@ -153,7 +153,7 @@ function main() {
             assert(cmd.indexOf('vetro-lldv-bridge') >= 0);
             assert(cmd.indexOf('vetro-spatial-bridge') >= 0);
 
-            var rep = diagLib.formatReport({ version: '0.1.0-beta.1', enabled: true, listenPort: 47626, targetNits: 1000 });
+            var rep = diagLib.formatReport({ version: '0.1.0-beta.2', enabled: true, listenPort: 47626, targetNits: 1000 });
             assert(rep.indexOf('mmioWrites: 0') >= 0);
         });
     });
@@ -226,7 +226,7 @@ function main() {
             assert(idxRestore >= 0 && idxRm > idxRestore, 'stopHelper restores PQ & muse-server before deleting tmpfs work dir');
 
             // UI exposes both Stage 2 transportMode and opt-in Profile 5 selector + Verify Stock button
-            var html = uiLib.renderPage({ version: '0.1.0-beta.1' });
+            var html = uiLib.renderPage({ version: '0.1.0-beta.2' });
             assert(html.indexOf('id="transportMode"') >= 0 && html.indexOf('value="layer0a-muse"') >= 0, 'UI exposes Stage 2 transportMode selector');
             assert(html.indexOf('id="profile5Mode"') >= 0 && html.indexOf('value="pq-bridge"') >= 0, 'UI exposes opt-in Profile 5 selector');
             assert(html.indexOf('id="btnVerifyStock"') >= 0, 'UI exposes Verify Stock button');
