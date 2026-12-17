@@ -78,7 +78,7 @@ namespace DvBridge
     /// video hook inside libOMX.SDP.DVDE.Decoder.so.1.1.0 r-xp zero tail cave.
     /// Zero hardcoded binary blobs — every instruction is assembled cleanly with verified
     /// Thumb-2 encodings, PIC-relative SHM addressing, EABI 8-byte stack alignment,
-    /// fail-open 25 ms poll() mailbox, and strict 1:1 restoration support.
+    /// fail-open 50 ms poll() mailbox, and strict 1:1 restoration support.
     /// </summary>
     internal sealed class Thumb2VideoHookEmitter
     {
@@ -417,7 +417,7 @@ namespace DvBridge
             EmitStrImmW(1, 4, DvHookShmLayout.OffFramesCacheHit);
             EmitBW("PrepareRewrite");
 
-            // Cache Miss: publish RPU (+ optional SPS) into SHM mailbox and wait up to 25 ms
+            // Cache Miss: publish RPU (+ optional SPS) into SHM mailbox and wait up to 50 ms
             Label("CacheMiss");
             EmitLdrImmW(1, 4, DvHookShmLayout.OffFramesIpcMiss);
             EmitAddsImm(1, 1);
@@ -461,8 +461,8 @@ namespace DvBridge
             EmitAddImmW(9, 9, 1);
             EmitStrImmW(9, 4, DvHookShmLayout.OffReqSeq);
 
-            // Wait loop: up to 25 x 1 ms via poll(NULL, 0, 1) -> zero busy-spin!
-            EmitMovsImm(10, 25);
+            // Wait loop: up to 50 x 1 ms via poll(NULL, 0, 1) -> zero busy-spin!
+            EmitMovsImm(10, 50);
             Label("WaitRespLoop");
             EmitDmbIsh();
             EmitLdrImmW(0, 4, DvHookShmLayout.OffRespSeq);

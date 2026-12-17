@@ -86,6 +86,8 @@ namespace DvBridge
         private uint _attachedLoadBase;
         private uint _lastHandledSeq;
         private uint _lastObservedActivity;
+        private uint _lastObservedFramesSeen;
+        private long _lastFrameSeenTicks;
         private long _lastP5FrameTicks;
         private bool _p5ActivatedByHook;
         private string _lastProfile = "none";
@@ -273,6 +275,8 @@ namespace DvBridge
                 _attachedLoadBase = loadBase;
                 _lastHandledSeq = 0;
                 _lastObservedActivity = 0;
+                _lastObservedFramesSeen = 0;
+                _lastFrameSeenTicks = 0;
                 _status = $"stage2-attached (pid={pid}, base=0x{loadBase:X8}, callsite=0x{_plan.HookCallsiteOffset:X4}, cave={_payload.CodeCaveBytes.Length}B)";
                 message = "attached";
                 return true;
@@ -311,6 +315,15 @@ namespace DvBridge
             {
                 lock (_lock) ResetAttachedStateLocked("shm-reset");
                 return false;
+            }
+
+            // Track active HEVC playback (FramesSeen > 0) for 1 ms responsive polling
+            uint fSeen = ReadU32(hdr, DvHookShmLayout.OffFramesSeen);
+            if (fSeen != _lastObservedFramesSeen)
+            {
+                _lastObservedFramesSeen = fSeen;
+                if (fSeen > 0)
+                    Interlocked.Exchange(ref _lastFrameSeenTicks, DateTime.UtcNow.Ticks);
             }
 
             // Auto-restore Profile 5 PQ if playback stopped/paused for >3.0s
@@ -514,8 +527,8 @@ namespace DvBridge
                 bool restoredCallsite = _proc.RunUnderSigStopBracket(pid, () =>
                     _proc.WriteMemory(pid, loadBase + _plan.HookCallsiteOffset, _plan.OriginalCallsiteBytes, 4));
 
-                // Step 3: Drain (>25 ms max poll timeout inside cave) before zeroing r-xp cave & rw-p SHM
-                Thread.Sleep(40);
+                // Step 3: Drain (>50 ms max poll timeout inside cave) before zeroing r-xp cave & rw-p SHM
+                Thread.Sleep(65);
 
                 int caveZeroLen = _payload != null ? _payload.CodeCaveBytes.Length : (int)Math.Min(_plan.CodeCaveCapacity, 2048u);
                 byte[] zeroCave = new byte[caveZeroLen];
@@ -603,11 +616,11 @@ namespace DvBridge
             return res;
         }
 
-        /// <summary>Background runner for Stage 2 Layer-0A mode (polls mailbox at 1 ms when active, 50 ms idle).</summary>
+        /// <summary>Background runner for Stage 2 Layer-0A mode (1 ms when framesSeen > 0 / active, 10 ms idle).</summary>
         public async Task RunWatcherLoopAsync(CancellationToken ct)
         {
             int idlePolls = 0;
-            int wdTicks = 0;
+            long lastWdTicks = DateTime.UtcNow.Ticks;
             while (!ct.IsCancellationRequested)
             {
                 if (!IsAttached)
@@ -625,13 +638,19 @@ namespace DvBridge
                 else
                 {
                     idlePolls++;
-                    int delayMs = idlePolls < 60 ? 2 : 12;
+                    long frameTicks = Interlocked.Read(ref _lastFrameSeenTicks);
+                    bool activePlayback = _lastObservedFramesSeen > 0 &&
+                        frameTicks > 0 &&
+                        (DateTime.UtcNow.Ticks - frameTicks) < (2 * TimeSpan.TicksPerSecond);
+                    int delayMs = activePlayback ? 1 : (idlePolls < 60 ? 2 : 10);
                     try { await Task.Delay(delayMs, ct); } catch (OperationCanceledException) { break; }
                 }
 
-                // 1 Hz watchdog for active Profile 5 PQ bridge
-                if (_p5ActivatedByHook && (++wdTicks % 25) == 0)
+                // True 1 Hz watchdog for active Profile 5 PQ bridge
+                long nowTicks = DateTime.UtcNow.Ticks;
+                if (_p5ActivatedByHook && (nowTicks - lastWdTicks) >= TimeSpan.TicksPerSecond)
                 {
+                    lastWdTicks = nowTicks;
                     try { _p5Engine.CheckWatchdogTick(); } catch { }
                 }
             }
@@ -656,6 +675,8 @@ namespace DvBridge
             _attachedPid = 0;
             _attachedLoadBase = 0;
             _lastHandledSeq = 0;
+            _lastObservedFramesSeen = 0;
+            _lastFrameSeenTicks = 0;
             _status = status;
         }
 
