@@ -95,7 +95,7 @@ namespace DvBridge
         public bool IsAttached => false;
         public string TargetElement => "libOMX.SDP.DVDE.Decoder.so";
         public string TargetPad => "SDP_DvdeDec_InputBufferProcess:VIDIOC_QBUF";
-        public string ExpectedStreamFormat => "byte-stream";
+        public string ExpectedStreamFormat => "byte-stream+hvc1";
         public string[] ExcludedAudioBridgeTargets => new[] { "libmmfplayer.so", "libgstffmpeg.so", "libgstmmpcmsink.so", "mmpcmsink" };
         public string Status => "stage2-standby-http-proxy-mode";
         public void Dispose() { }

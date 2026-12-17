@@ -42,6 +42,10 @@ namespace DvBridge
         public uint FramesCacheHit { get; set; }
         public uint FramesIpcMiss { get; set; }
         public uint FramesTimeout { get; set; }
+        public uint DiagFirstLen { get; set; }
+        public uint DiagFirstScLen { get; set; }
+        public string DiagNalMaskHex { get; set; } = "";
+        public string DiagFirst16Hex { get; set; } = "";
         public string LastProfile { get; set; } = "none";
         public string Status { get; set; } = "standby";
     }
@@ -93,7 +97,7 @@ namespace DvBridge
         public bool IsAttached { get { lock (_lock) return _attachedPid > 0 && _attachedLoadBase != 0; } }
         public string TargetElement => "libOMX.SDP.DVDE.Decoder.so";
         public string TargetPad => "SDP_DvdeDec_InputBufferProcess:VIDIOC_QBUF";
-        public string ExpectedStreamFormat => "byte-stream";
+        public string ExpectedStreamFormat => "byte-stream+hvc1";
         public string[] ExcludedAudioBridgeTargets => ElfSymbolDiscovery.AudioBridgeExclusiveLibs;
         public string Status { get { lock (_lock) return _status; } }
         public DvdeElfPlan? ActivePlan { get { lock (_lock) return _plan; } }
@@ -111,12 +115,47 @@ namespace DvBridge
             _dvdeLibPath = string.IsNullOrWhiteSpace(dvdeLibPath) ? ElfSymbolDiscovery.DefaultDvdeLibPath : dvdeLibPath!;
         }
 
+        private static bool _jitWarmedUp;
+
+        private static void WarmupJitOnce()
+        {
+            if (_jitWarmedUp) return;
+            _jitWarmedUp = true;
+            try
+            {
+                // Pre-JIT hot-path RPU parser, ST 2094-40 Bezier encoder & P5 MDCV/CLL builder
+                // BEFORE flipping SHM.Enabled=1 so frame #0 (IDR) responds in < 2 ms (0 timeouts!).
+                var fakeRpu = new DvRpuMetadata
+                {
+                    RpuType = 2,
+                    RpuFormat = 18,
+                    HasL1 = true,
+                    L1MinPq = 62,
+                    L1MaxPq = 3079,
+                    L1AvgPq = 1400,
+                    SourceMinPq = 62,
+                    SourceMaxPq = 3079
+                };
+                var opts = new DvTransformOptions();
+                var meta = Hdr10PlusConverter.ComputeMetadata(fakeRpu, opts);
+                _ = Hdr10PlusConverter.BuildPrefixSeiNal(meta, 1);
+                _ = HevcSpsVuiPatcher.BuildStaticHdr10MdcvCllSeiNal(1000, 1000, 400);
+                // Also JIT DvRpuParser.ParseNal on a minimal valid-header slice (graceful null on short input)
+                byte[] tiny = new byte[16];
+                tiny[0] = 0x7C; tiny[1] = 0x01; tiny[2] = 0x19;
+                _ = DvRpuParser.ParseNal(tiny, 0, tiny.Length, strictCrc: false);
+            }
+            catch { }
+        }
+
         /// <summary>
         /// Ensures the 4-byte VIDIOC_QBUF hook + Thumb-2 cave + SHM mailbox are cleanly attached
         /// to muse-server's mapped libOMX.SDP.DVDE.Decoder.so.1.1.0. Fail-closed on OTA mismatch.
         /// </summary>
         public bool TryAttachOrVerify(out string message)
         {
+            WarmupJitOnce();
+            if (_opts.EnableProfile5VuiPatch) _ = _p5Tables.Value;
             lock (_lock)
             {
                 int pid = _proc.FindMuseServerPid();
@@ -409,6 +448,16 @@ namespace DvBridge
                 t.FramesCacheHit = ReadU32(hdr, DvHookShmLayout.OffFramesCacheHit);
                 t.FramesIpcMiss = ReadU32(hdr, DvHookShmLayout.OffFramesIpcMiss);
                 t.FramesTimeout = ReadU32(hdr, DvHookShmLayout.OffFramesTimeout);
+                byte[] diag = new byte[0x30];
+                if (_proc.ReadMemory(pid, shmAbs + DvHookShmLayout.OffDiagFirstLen, diag, diag.Length))
+                {
+                    t.DiagFirstLen = ReadU32(diag, 0);
+                    uint lo = ReadU32(diag, 4);
+                    uint hi = ReadU32(diag, 8);
+                    t.DiagFirstScLen = ReadU32(diag, 12);
+                    t.DiagNalMaskHex = $"{hi:X8}:{lo:X8}";
+                    t.DiagFirst16Hex = BitConverter.ToString(diag, 16, 16).Replace("-", "");
+                }
             }
             return t;
         }
@@ -468,7 +517,7 @@ namespace DvBridge
                 // Step 3: Drain (>25 ms max poll timeout inside cave) before zeroing r-xp cave & rw-p SHM
                 Thread.Sleep(40);
 
-                int caveZeroLen = _payload != null ? _payload.CodeCaveBytes.Length : (int)Math.Min(_plan.CodeCaveCapacity, 1536u);
+                int caveZeroLen = _payload != null ? _payload.CodeCaveBytes.Length : (int)Math.Min(_plan.CodeCaveCapacity, 2048u);
                 byte[] zeroCave = new byte[caveZeroLen];
                 byte[] zeroShm = new byte[DvHookShmLayout.TotalBytes];
 
@@ -540,7 +589,7 @@ namespace DvBridge
             res.MemRxpSha256 = ElfSymbolDiscovery.Sha256Hex(memRxp, 0, memRxp.Length);
             res.RxpStockMatch = string.Equals(res.DiskRxpSha256, res.MemRxpSha256, StringComparison.Ordinal);
 
-            int checkCaveLen = (int)Math.Min(plan.CodeCaveCapacity, 1536u);
+            int checkCaveLen = (int)Math.Min(plan.CodeCaveCapacity, 2048u);
             byte[] memCave = new byte[checkCaveLen];
             bool caveZero = _proc.ReadMemory(pid, loadBase + plan.CodeCaveFileOffset, memCave, checkCaveLen);
             if (caveZero)
@@ -576,7 +625,7 @@ namespace DvBridge
                 else
                 {
                     idlePolls++;
-                    int delayMs = idlePolls < 40 ? 1 : 40;
+                    int delayMs = idlePolls < 60 ? 2 : 12;
                     try { await Task.Delay(delayMs, ct); } catch (OperationCanceledException) { break; }
                 }
 
@@ -731,48 +780,82 @@ namespace DvBridge
             return list;
         }
 
+        private readonly object _fdLock = new object();
+        private int _cachedPid;
+        private int _cachedMemFd = -1;
+
+        private int EnsureMemFdLocked(int pid)
+        {
+            if (_cachedMemFd >= 0 && _cachedPid == pid)
+                return _cachedMemFd;
+            CloseMemFdLocked();
+            int fd = open($"/proc/{pid}/mem", O_RDWR | O_CLOEXEC, 0);
+            if (fd >= 0)
+            {
+                _cachedPid = pid;
+                _cachedMemFd = fd;
+            }
+            return fd;
+        }
+
+        private void CloseMemFdLocked()
+        {
+            if (_cachedMemFd >= 0)
+            {
+                close(_cachedMemFd);
+                _cachedMemFd = -1;
+                _cachedPid = 0;
+            }
+        }
+
         public bool ReadMemory(int pid, uint addr, byte[] buffer, int count)
         {
             if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux) || pid <= 0 || count <= 0) return false;
-            int fd = open($"/proc/{pid}/mem", O_RDWR | O_CLOEXEC, 0);
-            if (fd < 0) return false;
-            try
+            lock (_fdLock)
             {
+                int fd = EnsureMemFdLocked(pid);
+                if (fd < 0) return false;
                 fixed (byte* p = buffer)
                 {
                     int total = 0;
                     while (total < count)
                     {
                         long n = pread64(fd, p + total, (IntPtr)(count - total), (long)addr + total).ToInt64();
-                        if (n <= 0) return false;
+                        if (n <= 0)
+                        {
+                            CloseMemFdLocked();
+                            return false;
+                        }
                         total += (int)n;
                     }
                     return true;
                 }
             }
-            finally { close(fd); }
         }
 
         public bool WriteMemory(int pid, uint addr, byte[] buffer, int count)
         {
             if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux) || pid <= 0 || count <= 0) return false;
-            int fd = open($"/proc/{pid}/mem", O_RDWR | O_CLOEXEC, 0);
-            if (fd < 0) return false;
-            try
+            lock (_fdLock)
             {
+                int fd = EnsureMemFdLocked(pid);
+                if (fd < 0) return false;
                 fixed (byte* p = buffer)
                 {
                     int total = 0;
                     while (total < count)
                     {
                         long n = pwrite64(fd, p + total, (IntPtr)(count - total), (long)addr + total).ToInt64();
-                        if (n <= 0) return false;
+                        if (n <= 0)
+                        {
+                            CloseMemFdLocked();
+                            return false;
+                        }
                         total += (int)n;
                     }
                     return true;
                 }
             }
-            finally { close(fd); }
         }
 
         public bool RunUnderSigStopBracket(int pid, Func<bool> action)
@@ -833,7 +916,10 @@ namespace DvBridge
             }
         }
 
-        public void Dispose() { }
+        public void Dispose()
+        {
+            lock (_fdLock) CloseMemFdLocked();
+        }
     }
 
     /// <summary>

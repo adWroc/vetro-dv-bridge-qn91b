@@ -595,7 +595,7 @@ static class TestRunner
             Assert(plan.PltIoctl == 0x1018u && plan.PltMemcpy == 0x0FACu && plan.PltMalloc == 0x0FC4u && plan.PltFree == 0x10FCu && plan.PltPoll == 0x1000u, "Resolved PLT table exact");
 
             var emitted = Thumb2VideoHookEmitter.Emit(plan);
-            Assert(emitted.CodeCaveBytes.Length > 400 && emitted.CodeCaveBytes.Length <= 1536, $"Thumb-2 payload size={emitted.CodeCaveBytes.Length}B");
+            Assert(emitted.CodeCaveBytes.Length > 400 && emitted.CodeCaveBytes.Length <= 2048, $"Thumb-2 payload size={emitted.CodeCaveBytes.Length}B");
             Assert(emitted.CallsitePatch4B.Length == 4 && emitted.CallsitePatch4B[0] == 0x03 && emitted.CallsitePatch4B[1] == 0xF0 && emitted.CallsitePatch4B[2] == 0x3B && emitted.CallsitePatch4B[3] == 0xFE, "4-byte BL #0x6100 callsite patch exact");
             Console.WriteLine($"       -> S90C libOMX.SDP.DVDE.Decoder.so: callsite=0x{plan.HookCallsiteOffset:X4} -> cave=0x{plan.CodeCaveFileOffset:X4} ({emitted.CodeCaveBytes.Length}B / {plan.CodeCaveCapacity}B) | shm=0x{plan.ShmRwVaddr:X5}");
         });

@@ -51,6 +51,13 @@ namespace DvBridge
         public const int OffReqRpuBuf = 0x2E0;    // 1024 B (raw UNSPEC62 NAL without start code)
         public const int MaxReqRpuBytes = 1024;
 
+        // Lightweight read-only diagnostic tail (0x6E0..0x710, inside 2048 B SHM)
+        public const int OffDiagFirstLen = 0x6E0;
+        public const int OffDiagNalMaskLo = 0x6E4;
+        public const int OffDiagNalMaskHi = 0x6E8;
+        public const int OffDiagFirstScLen = 0x6EC;
+        public const int OffDiagFirstBytes = 0x6F0; // 32 bytes sample of frame #1
+
         public const uint FlagStripDvRpu = 1u << 0;
         public const uint FlagStripProfile7El = 1u << 1;
         public const uint FlagEnableProfile5Vui = 1u << 2;
@@ -127,7 +134,7 @@ namespace DvBridge
 
         private void EmitDvHookEntry(DvdeElfPlan plan)
         {
-            // Local stack frame layout (48 bytes = 0x30; keeps 8-byte alignment after 12-reg push = 48 B!)
+            // Local stack frame layout (56 bytes = 0x38; keeps 8-byte alignment after 12-reg push = 48 B -> 104 B!)
             const int LocRpuPtr = 0x00;
             const int LocRpuLen = 0x04;
             const int LocSpsPtr = 0x08;
@@ -140,15 +147,16 @@ namespace DvBridge
             const int LocSeiIns = 0x24;
             const int LocV4l2Buf = 0x28;
             const int LocRpuHash = 0x2C;
+            const int LocIsHvcc = 0x30;
             // Saved incoming args right above local frame:
-            const int SaveR0 = 0x30;
-            const int SaveR1 = 0x34;
-            const int SaveR2 = 0x38;
+            const int SaveR0 = 0x38;
+            const int SaveR1 = 0x3C;
+            const int SaveR2 = 0x40;
 
             Label("DvHookEntry");
             // Save r0-r7, r9-r11, lr (12 regs = 48 B; r8 = DvdeContext* untouched!)
             EmitPushW(0x4EFF); // r0..r7, r9, r10, r11, lr (bit 8 = r8 omitted because callee-saved & untouched)
-            EmitSubSp(0x30);
+            EmitSubSp(0x38);
 
             // Compute r4 = &DvHookShm (PIC-relative!)
             EmitLdrLitPc(4, "lit_shm_delta");
@@ -199,6 +207,16 @@ namespace DvBridge
             EmitAddsImm(3, 1);
             EmitStrImmW(3, 4, DvHookShmLayout.OffFramesSeen);
 
+            // On frame #1, snapshot origLen & first 16 bytes into SHM diag tail (0x6E0..0x700)
+            EmitCmpImm(3, 1);
+            EmitBCondW(1 /* NE */, "SkipDiagSnap");
+            EmitStrImmW(6, 4, DvHookShmLayout.OffDiagFirstLen);
+            EmitAddImmW(0, 4, DvHookShmLayout.OffDiagFirstBytes);
+            EmitMovReg(1, 5);
+            EmitMovsImm(2, 16);
+            EmitBlxAbs(plan.PltMemcpy);
+            Label("SkipDiagSnap");
+
             // Initialize local vars & r6 = origEnd = origPtr + origLen
             EmitStrSp(5, LocOrigPtr);
             EmitStrSp(6, LocOrigLen);
@@ -212,14 +230,60 @@ namespace DvBridge
             EmitStrSp(0, LocHasIdr);
             EmitStrSp(0, LocOutPos);
             EmitStrSp(0, LocSeiIns);
+            EmitStrSp(0, LocIsHvcc);
             EmitLdrImmW(7, 4, DvHookShmLayout.OffFlags); // r7 = flags
 
-            // === PASS 1: Fast Annex-B NAL scanner ===
-            // r9 = curScanPos
+            // === Format Auto-Detection: Annex-B (00 00 01 / 00 00 00 01) vs HVCC (4-byte BE length) ===
+            EmitLdrImmW(0, 5, 0);
+            EmitRev(0, 0);
+            EmitCmpImm(0, 1);
+            EmitBCondW(0 /* EQ */, "Pass1AnnexB");
+            EmitLsrsImm(1, 0, 8);
+            EmitCmpImm(1, 1);
+            EmitBCondW(0 /* EQ */, "Pass1AnnexB");
+            EmitCmpImm(0, 2);
+            EmitBCondW(3 /* LO */, "Pass1AnnexB");
+            EmitAddImmW(1, 5, 4);
+            EmitAddReg(1, 0);
+            EmitCmpReg(1, 5);
+            EmitBCondW(3 /* LO */, "Pass1AnnexB"); // overflow guard
+            EmitCmpReg(1, 6);
+            EmitBCondW(8 /* HI */, "Pass1AnnexB");
+
+            // HVCC 4-byte BE length-prefixed mode!
+            EmitMovsImm(0, 1);
+            EmitStrSp(0, LocIsHvcc);
+            EmitMovw(0, 0x0004);
+            EmitMovt(0, 0x8000); // 0x80000004 = HVCC 4-byte length-prefixed indicator
+            EmitStrImmW(0, 4, DvHookShmLayout.OffDiagFirstScLen);
+            EmitMovReg(10, 5); // r10 = curHvccPos = origPtr
+
+            Label("Pass1HvccLoop");
+            EmitAddImmW(9, 10, 4); // r9 = nalStart = curPos + 4
+            EmitCmpReg(9, 6);
+            EmitBCondW(2 /* CS / HS */, "Pass1Done");
+            EmitLdrImmW(2, 10, 0); // r2 = raw LE u32 length
+            EmitRev(2, 2);         // r2 = BE nalLen
+            EmitCmpImm(2, 2);
+            EmitBCondW(3 /* LO */, "Pass1Done");
+            EmitAddReg3(10, 9, 2); // r10 = nextPos = nalStart + nalLen
+            EmitCmpReg(10, 9);
+            EmitBCondW(3 /* LO */, "Pass1Done"); // wrap guard
+            EmitCmpReg(10, 6);
+            EmitBCondW(8 /* HI */, "Pass1Done");
+            EmitMovsImm(11, 0);
+            EmitCmpReg(10, 6);
+            EmitBCondW(2 /* CS / HS */, "Pass1InspectNal");
+            EmitMovsImm(11, 1);
+            EmitBW("Pass1InspectNal");
+
+            // === PASS 1 (Annex-B): Fast start-code NAL scanner ===
+            Label("Pass1AnnexB");
             EmitMovReg(9, 5);
             EmitMovReg(0, 9);
             EmitMovReg(1, 6);
             EmitBl("FindNextStartCode"); // -> r0 = scPos, r1 = scLen
+            EmitStrImmW(1, 4, DvHookShmLayout.OffDiagFirstScLen);
             EmitCmpImm(1, 0);
             EmitBCondW(0 /* EQ */, "ReleaseAndCallIoctl");
 
@@ -241,9 +305,28 @@ namespace DvBridge
             EmitSubReg3(2, 10, 9);
             EmitCmpImm(2, 2);
             EmitBCondW(3 /* LO */, "Pass1Next");
+
+            Label("Pass1InspectNal");
             EmitLdrbImmW(3, 9, 0);
             EmitLsrsImm(3, 3, 1);
             EmitAndImmW(3, 3, 0x3F);
+
+            // Record NAL type bit in OffDiagNalMaskLo (0..31) or OffDiagNalMaskHi (32..63)
+            EmitMovsImm(0, 1);
+            EmitCmpImm(3, 32);
+            EmitBCondW(2 /* CS / HS */, "DiagHiBit");
+            EmitLslRegW(0, 0, 3);
+            EmitLdrImmW(1, 4, DvHookShmLayout.OffDiagNalMaskLo);
+            EmitOrrRegW(1, 1, 0);
+            EmitStrImmW(1, 4, DvHookShmLayout.OffDiagNalMaskLo);
+            EmitBW("DiagMaskDone");
+            Label("DiagHiBit");
+            EmitSubImmW(1, 3, 32);
+            EmitLslRegW(0, 0, 1);
+            EmitLdrImmW(1, 4, DvHookShmLayout.OffDiagNalMaskHi);
+            EmitOrrRegW(1, 1, 0);
+            EmitStrImmW(1, 4, DvHookShmLayout.OffDiagNalMaskHi);
+            Label("DiagMaskDone");
 
             // Check NAL 62 (UNSPEC62 DV RPU)
             EmitCmpImm(3, 62);
@@ -278,6 +361,9 @@ namespace DvBridge
             Label("Pass1Next");
             EmitCmpImm(11, 0);
             EmitBCondW(0 /* EQ */, "Pass1Done");
+            EmitLdrSp(0, LocIsHvcc);
+            EmitCmpImm(0, 0);
+            EmitBCondW(1 /* NE */, "Pass1HvccLoop");
             EmitMovReg(0, 10);
             EmitMovReg(1, 11);
             EmitBW("Pass1Loop");
@@ -442,7 +528,36 @@ namespace DvBridge
             EmitStrImmW(9, 4, DvHookShmLayout.OffOutBufCap);
 
             Label("OutBufReady");
-            // Re-scan Annex-B NALs and copy transformed frame into OutBufPtr
+            // Re-scan NALs (HVCC or Annex-B) and copy transformed frame into OutBufPtr
+            EmitLdrSp(0, LocIsHvcc);
+            EmitCmpImm(0, 0);
+            EmitBCondW(0 /* EQ */, "Pass2AnnexBInit");
+            EmitMovReg(10, 5); // r10 = curHvccPos = origPtr
+
+            Label("Pass2HvccLoop");
+            EmitMovReg(9, 10); // r9 = nalBlockStart (includes 4-byte BE length prefix)
+            EmitAddImmW(0, 9, 4); // r0 = nalStart
+            EmitCmpReg(0, 6);
+            EmitBCondW(2 /* CS / HS */, "Pass2Done");
+            EmitLdrImmW(2, 9, 0);
+            EmitRev(2, 2); // r2 = nalLen
+            EmitCmpImm(2, 2);
+            EmitBCondW(3 /* LO */, "Pass2Done");
+            EmitAddReg3(10, 0, 2); // r10 = nextPos
+            EmitCmpReg(10, 0);
+            EmitBCondW(3 /* LO */, "Pass2Done"); // wrap guard
+            EmitCmpReg(10, 6);
+            EmitBCondW(8 /* HI */, "Pass2Done");
+            EmitLdrbImmW(3, 0, 0);
+            EmitLsrsImm(3, 3, 1);
+            EmitAndImmW(3, 3, 0x3F);
+            EmitMovsImm(11, 0);
+            EmitCmpReg(10, 6);
+            EmitBCondW(2 /* CS / HS */, "Pass2Dispatch");
+            EmitMovsImm(11, 1);
+            EmitBW("Pass2Dispatch");
+
+            Label("Pass2AnnexBInit");
             EmitMovReg(0, 5);
             EmitMovReg(1, 6);
             EmitBl("FindNextStartCode"); // -> r0 = scPos, r1 = scLen
@@ -470,6 +585,8 @@ namespace DvBridge
             // r3 = curNalType
             EmitLdrSp(3, LocRpuHash);
 
+            Label("Pass2Dispatch");
+
             // 1. Strip UNSPEC62?
             EmitCmpImm(3, 62);
             EmitBCondW(1 /* NE */, "P2ChkEl");
@@ -493,12 +610,23 @@ namespace DvBridge
             EmitLdrImmW(2, 4, DvHookShmLayout.OffCachedSpsLen);
             EmitCmpImm(2, 0);
             EmitBCondW(0 /* EQ */, "P2CopyOrigNal");
-            // Append CachedSpsBuf[0..CachedSpsLen]
+            // Append CachedSpsBuf[0..CachedSpsLen] (convert 4B start-code -> BE length if HVCC!)
             EmitLdrImmW(0, 4, DvHookShmLayout.OffOutBufPtr);
             EmitLdrSp(1, LocOutPos);
             EmitAddReg(0, 1);
             EmitAddImmW(1, 4, DvHookShmLayout.OffCachedSpsBuf);
             EmitBlxAbs(plan.PltMemcpy);
+            EmitLdrSp(0, LocIsHvcc);
+            EmitCmpImm(0, 0);
+            EmitBCondW(0 /* EQ */, "P2SpsAdvance");
+            EmitLdrImmW(0, 4, DvHookShmLayout.OffOutBufPtr);
+            EmitLdrSp(1, LocOutPos);
+            EmitAddReg(0, 1);
+            EmitLdrImmW(2, 4, DvHookShmLayout.OffCachedSpsLen);
+            EmitSubImmW(2, 2, 4);
+            EmitRev(2, 2);
+            EmitStrImmW(2, 0, 0);
+            Label("P2SpsAdvance");
             EmitLdrSp(1, LocOutPos);
             EmitLdrImmW(2, 4, DvHookShmLayout.OffCachedSpsLen);
             EmitAddReg(1, 2);
@@ -529,6 +657,17 @@ namespace DvBridge
             EmitAddReg(0, 1);
             EmitAddImmW(1, 4, DvHookShmLayout.OffCachedSeiBuf);
             EmitBlxAbs(plan.PltMemcpy);
+            EmitLdrSp(0, LocIsHvcc);
+            EmitCmpImm(0, 0);
+            EmitBCondW(0 /* EQ */, "P2SeiAdvance");
+            EmitLdrImmW(0, 4, DvHookShmLayout.OffOutBufPtr);
+            EmitLdrSp(1, LocOutPos);
+            EmitAddReg(0, 1);
+            EmitLdrImmW(2, 4, DvHookShmLayout.OffCachedSeiLen);
+            EmitSubImmW(2, 2, 4);
+            EmitRev(2, 2);
+            EmitStrImmW(2, 0, 0);
+            Label("P2SeiAdvance");
             EmitLdrSp(1, LocOutPos);
             EmitLdrImmW(2, 4, DvHookShmLayout.OffCachedSeiLen);
             EmitAddReg(1, 2);
@@ -554,6 +693,9 @@ namespace DvBridge
             Label("Pass2Next");
             EmitCmpImm(11, 0);
             EmitBCondW(0 /* EQ */, "Pass2Done");
+            EmitLdrSp(0, LocIsHvcc);
+            EmitCmpImm(0, 0);
+            EmitBCondW(1 /* NE */, "Pass2HvccLoop");
             EmitMovReg(0, 10);
             EmitMovReg(1, 11);
             EmitBW("Pass2Loop");
@@ -591,7 +733,7 @@ namespace DvBridge
             EmitDmbIsh();
             EmitMovsImm(3, 0);
             EmitStrImmW(3, 4, DvHookShmLayout.OffInUse);
-            EmitAddSp(0x30);
+            EmitAddSp(0x38);
             EmitPopW(0x8EFF); // pop r0..r7, r9..r11, pc
 
             // === Fail-open / non-DV exit paths ===
@@ -606,7 +748,7 @@ namespace DvBridge
             EmitLdrSp(2, SaveR2);
             EmitBlxAbs(plan.PltIoctl);
             EmitStrSp(0, SaveR0);
-            EmitAddSp(0x30);
+            EmitAddSp(0x38);
             EmitPopW(0x8EFF); // pop r0..r7, r9..r11, pc
         }
 
@@ -785,7 +927,10 @@ namespace DvBridge
         private void EmitTstImmW(int rn, uint imm8) => EmitW((ushort)(0xF010 | (rn & 0xF)), (ushort)(0x0F00u | (imm8 & 0xFFu)));
         private void EmitAndImmW(int rd, int rn, uint imm8) => EmitW((ushort)(0xF000 | (rn & 0xF)), (ushort)(((uint)(rd & 0xF) << 8) | (imm8 & 0xFFu)));
         private void EmitLsrsImm(int rd, int rm, int shift) => EmitU16((ushort)(0x0800 | ((shift & 0x1F) << 6) | ((rm & 7) << 3) | (rd & 7)));
+        private void EmitRev(int rd, int rm) => EmitU16((ushort)(0xBA00 | ((rm & 7) << 3) | (rd & 7)));
         private void EmitEorRegW(int rd, int rn, int rm) => EmitW((ushort)(0xEA80 | (rn & 0xF)), (ushort)(((rd & 0xF) << 8) | (rm & 0xF)));
+        private void EmitOrrRegW(int rd, int rn, int rm) => EmitW((ushort)(0xEA40 | (rn & 0xF)), (ushort)(((rd & 0xF) << 8) | (rm & 0xF)));
+        private void EmitLslRegW(int rd, int rn, int rm) => EmitW((ushort)(0xFA00 | (rn & 0xF)), (ushort)(0xF000 | ((rd & 0xF) << 8) | (rm & 0xF)));
         private void EmitMulW(int rd, int rn, int rm) => EmitW((ushort)(0xFB00 | (rn & 0xF)), (ushort)(0xF000 | ((rd & 0xF) << 8) | (rm & 0xF)));
 
         private void EmitLdrImmW(int rt, int rn, int imm12) => EmitW((ushort)(0xF8D0 | (rn & 0xF)), (ushort)(((rt & 0xF) << 12) | (imm12 & 0xFFF)));
