@@ -1,9 +1,6 @@
-helper/bin/
-helper/obj/
-tests/bin/
-tests/obj/
 dist/
-*.tmp
-*.log
-.vs/
-node_modules/
+**/bin/
+**/obj/
+helper/native/build/
+helper/native/qn91b_fel_single.bin
+*-selftest.json
