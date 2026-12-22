@@ -1,6 +1,6 @@
 'use strict';
 
-// 100% read-only diagnostics probe for Samsung Tizen 9 / PontusM.
+// 100% read-only diagnostics probe for Samsung QN91B.
 // Zero MMIO writes, zero flash writes, zero RO partition writes.
 function buildDiagnosticsProbeCommand() {
     return 'echo "=== UNAME ==="; uname -a 2>/dev/null; ' +
@@ -21,8 +21,8 @@ function buildDiagnosticsProbeCommand() {
         'echo "=== VIDEO_PIPELINE ==="; ' +
         'ls -la /dev/video60 /dev/video61 /dev/dri/card2 2>/dev/null || true; ' +
         'echo "=== TMP_STATUS ==="; ' +
-        'ls -la /tmp/vetro-dv-bridge 2>/dev/null || echo "(not staged)"; ' +
-        'cat /tmp/vetro-dv-bridge/status.json 2>/dev/null || echo "(idle/none)"';
+        'ls -la /tmp/vetro-dv-bridge-qn91b-integrated-http 2>/dev/null || echo "(not staged)"; ' +
+        'cat /tmp/vetro-dv-bridge-qn91b-integrated-http/status.json 2>/dev/null || echo "(idle/none)"';
 }
 
 function formatReport(info) {

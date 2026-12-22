@@ -3,7 +3,7 @@
 var os = require('os');
 
 // Local-only connection guard (loopback + TV's own active LAN interface IPs).
-// Required on Tizen 9+ WRT where internal webapps may connect via the TV's LAN IP.
+// Internal TV webapps may connect via the TV's LAN IP.
 var LOOPBACK_V4_RE = /^(::ffff:)?127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/i;
 var MAPPED_V4_RE = /^::ffff:/i;
 var ZONE_ID_RE = /%.*$/;

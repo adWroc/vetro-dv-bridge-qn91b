@@ -1,11 +1,13 @@
 {
-  "id": "dv-bridge",
-  "name": "Dolby Vision Bridge",
-  "version": "0.1.0-beta.2",
+  "id": "dv-bridge-qn91b-auto",
+  "name": "Dolby Vision Bridge — QN91B",
+  "version": "0.1.0",
   "apiVersion": 1,
-  "permissions": ["exec"],
+  "permissions": [
+    "exec"
+  ],
   "main": "index.js",
-  "description": "RAM-only DV P8.1/P7 -> HDR10+ (ST 2094-40) bridge with Stage 2 system-wide DVDE hook & opt-in Profile 5 PQ mode for Samsung Tizen 9.",
+  "description": "RAM-only DV P8.1/P7 to HDR10+ (ST 2094-40) bridge with Stage 2 DVDE hook and Stage 1 HTTP proxy for Samsung QN91B (Tizen 6.5).",
   "ui": {
     "label": "DV Bridge"
   }

@@ -2,9 +2,9 @@
 
 var DEFAULTS = {
     enabled: false,
-    listenPort: 47626,
-    helperPort: 47627,
-    targetNits: 1000,
+    listenPort: 47726,
+    helperPort: 47727,
+    targetNits: 1700,
     idleTimeoutSec: 15,
     stripDvRpu: true,
     stripProfile7El: true,
@@ -12,9 +12,12 @@ var DEFAULTS = {
     transportMode: 'http-proxy'
 };
 
-var VALID_TARGET_NITS = [400, 600, 1000, 1300];
-var VALID_PROFILE5_MODES = ['passthrough', 'pq-bridge'];
-var VALID_TRANSPORT_MODES = ['http-proxy', 'layer0a-muse'];
+var VALID_FEL_MODES = ["live-buffer"];
+function validFelMode(v){return typeof v==="string"&&VALID_FEL_MODES.indexOf(v)>=0;}
+var VALID_TARGET_NITS = [400, 600, 1000, 1300, 1500, 1600, 1700, 1800, 2000];
+function validTargetNits(v) { return typeof v === "number" && VALID_TARGET_NITS.indexOf(v) >= 0; }
+var VALID_PROFILE5_MODES = ['passthrough'];
+var VALID_TRANSPORT_MODES = ['http-proxy'];
 
 function clampInt(val, min, max, fallback) {
     var n = typeof val === 'number' ? val : parseInt(val, 10);
@@ -57,20 +60,23 @@ function normalize(raw) {
 
     return {
         enabled: raw.enabled === true,
-        listenPort: listenPort,
-        helperPort: helperPort,
+        listenPort: DEFAULTS.listenPort,
+        helperPort: DEFAULTS.helperPort,
         targetNits: targetNits,
         idleTimeoutSec: idleTimeoutSec,
         stripDvRpu: raw.stripDvRpu !== false,
         stripProfile7El: raw.stripProfile7El !== false,
-        profile5Mode: profile5Mode,
-        transportMode: transportMode
+        profile5Mode: DEFAULTS.profile5Mode,
+        transportMode: DEFAULTS.transportMode
     };
 }
 
 module.exports = {
     DEFAULTS: DEFAULTS,
     VALID_TARGET_NITS: VALID_TARGET_NITS,
+    VALID_FEL_MODES: VALID_FEL_MODES,
+    validFelMode: validFelMode,
+    validTargetNits: validTargetNits,
     VALID_PROFILE5_MODES: VALID_PROFILE5_MODES,
     VALID_TRANSPORT_MODES: VALID_TRANSPORT_MODES,
     normalize: normalize
