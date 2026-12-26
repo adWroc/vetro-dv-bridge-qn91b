@@ -8,11 +8,12 @@ using System.Threading;
 
 namespace DvBridge
 {
-    // One background controller per installation. In 0.1.0 uses continuous single replacement-buffer conversion.
+    // One background controller per installation. In 0.2.0 uses continuous single replacement-buffer conversion.
     internal static partial class Qn91bObserver
     {
-        private const string AutoVersion="0.1.0";
+        private const string AutoVersion="0.2.0";
         // ABI 20 requires a fresh decoder when updating from an older ABI. Never replace an owned RX cave.
+        private static bool universalMode;
         private const string AutoStatusFile="auto-status.json",AutoRestoreFile="auto-restore.json";
         private static string AutoConfigPath(int pid,string id,uint loadBase)=>
             $"/tmp/vetro-qn91b-auto090-{pid}-{id}-{loadBase:x8}.cfg";
@@ -94,26 +95,38 @@ namespace DvBridge
             private long badAllocationAt=-1;
             private readonly Stopwatch clock=Stopwatch.StartNew();
             public uint Baseline;
-            private AutoTarget(LinuxMuseProcessMemory m,int pid,string id,uint b,byte[] raw,DvdeElfPlan plan)
+            public string Comm="", Device="";
+            public bool Universal;
+            public bool HasActiveDevice()
             {
-                M=m;Pid=pid;Id=id;Base=b;Raw=raw;Plan=plan;
+                if(!Universal)return true;
+                try{return SamePid()&&string.Join(",",OpenDecoderDevices(Pid,DecoderDevices()))==Device&&Device.Length>0;}catch{return false;}
+            }
+            public AutoTarget(LinuxMuseProcessMemory m,int pid,string id,uint b,byte[] raw,DvdeElfPlan plan)
+            {
+                M=m;Pid=pid;Id=id;Base=b;Raw=raw;Plan=plan;M.BindDecoder(pid,id,b);
                 conf=AutoConfigPath(pid,id,b);
                 C=ReadConfig(conf,b);P=C==null?null:Build(plan,C);
             }
-            public static AutoTarget? Discover()
+            public static AutoTarget? Discover(bool universal=false)
             {
                 var m=new LinuxMuseProcessMemory();
                 try
                 {
-                    int pid=AutoFindDecoder();
+                    var owner=universal?StableDecoderOwner():null;
+                    if(universal&&owner==null){m.Dispose();return null;}
+                    int pid=universal?owner!.Pid:AutoFindDecoder();
                     if(pid<=1){m.Dispose();return null;}
-                    string id=Identity(pid);
+                    string id=universal?owner!.Identity:Identity(pid);
                     var maps=m.ReadProcMaps(pid);
                     if(maps.Count==0)throw new IOException("decoder-maps-unavailable");
                     if(!maps.Any(x=>x.Path==Library&&x.IsExec)){m.Dispose();return null;}
                     byte[] raw=File.ReadAllBytes(Library);var plan=KnownPlan(raw);
                     uint b=LoadBase(m,pid,plan);
-                    var t=new AutoTarget(m,pid,id,b,raw,plan);
+                    if((universal&&b!=owner!.Base)||Identity(pid)!=id){m.Dispose();return null;}
+                    var t=new AutoTarget(m,pid,id,b,raw,plan){Comm=universal?owner!.Comm:"muse-server",Device=universal?owner!.Device:"",Universal=universal};
+                    m.BindDecoder(pid,id,b,!universal);
+                    if(!t.HasActiveDevice()){m.Dispose();return null;}
                     // Do not touch the live mapping until its exact code ownership is known.
                     t.Current();
                     return t;
@@ -219,7 +232,7 @@ namespace DvBridge
                     // if already owned.
                     bool ok=Guard(cur=>
                     {
-                        if(!cur.Stock)return false;
+                        if(!HasActiveDevice()||!cur.Stock)return false;
                         uint call=checked(Base+Plan.HookCallsiteOffset);
                         if(cur.Ready)
                         {
@@ -254,7 +267,7 @@ namespace DvBridge
                 var cfg=C!;var payload=P!;
                 bool promoted=Guard(cur=>
                 {
-                    if(!cur.Boot||!cur.Ready||!AutoQuiet(cur.Header))return false;
+                    if(!HasActiveDevice()||!cur.Boot||!cur.Ready||!AutoQuiet(cur.Header))return false;
                     if(!WriteVerify(M,Pid,cfg.Hint+OffEnabled,Word(1)))return false;
                     uint call=checked(Base+Plan.HookCallsiteOffset);
                     try{if((payload.DqCall.Length==0||WriteVerify(M,Pid,checked(Base+DqOffset),payload.DqCall))&&WriteVerify(M,Pid,call,payload.ObserverCall))return true;}catch{}
@@ -306,7 +319,8 @@ namespace DvBridge
             uint Field(int o)=>o+4<=h.Length?U(h,o):0;
             Publish(AutoStatusFile,JsonSerializer.Serialize(new{
                 ok,version=AutoVersion,phase,terminal,enabled=!terminal,reason,
-                pid=target?.Pid,qbufCalls=Field(OffCount),
+                transportMode=universalMode?"layer0a-universal":"layer0a-muse",stage=universalMode?3:2,
+                pid=target?.Pid,process=target?.Comm,decoderDevice=target?.Device,selectionReason,qbufCalls=Field(OffCount),
                 observerAttached=target!=null&&Field(OffEnabled)==1,
                 originalCallsiteRestored=restored,
                 pageAbiVersion=Version,conversionMode="live-buffer",liveEligible=totals.Live.DriverHashVerified&&!terminal,
@@ -346,10 +360,12 @@ namespace DvBridge
         }
         private static bool IsArmLinux()=>RuntimeInformation.IsOSPlatform(OSPlatform.Linux)&&RuntimeInformation.ProcessArchitecture==Architecture.Arm;
 
-        public static int RunAutomatic(int targetPeakNits)
+        public static int RunAutomatic(int targetPeakNits,bool universal=false)
         {
             if(!IsArmLinux())return Fail("expected-armv7-linux");
             if(Environment.GetEnvironmentVariable("QN91B_AUTO")!="090")return Fail("auto-service-required");
+            universalMode=universal;
+            if(!universal)selectionReason="legacy-muse-server";
             AutoTarget? target=null;
             var totals=new AutoTotals(targetPeakNits);
             AutoControllerLock? controller=null;
@@ -365,8 +381,9 @@ namespace DvBridge
                 totals.Live.DriverSha256=VerifySynchronousDriver();totals.Live.DriverHashVerified=true;
                 if(!IsAllowedTarget(targetPeakNits)||!WarmMailbox(targetPeakNits))throw new IOException("managed-warmup-failed");
                 _=NativeContinuousCode(); // Check embedded payload bounds before attachment.
+                if(!RestoreKnownTargets())throw new IOException("previous-owner-restoration-unverified");
                 AutoStatus("waiting-decoder",null,totals);
-                var idleClock=Stopwatch.StartNew();long nextIdleStatus=0,nextProbe=0;
+                var idleClock=Stopwatch.StartNew();long nextIdleStatus=0,nextProbe=0,nextOwnerCheck=0;
                 while(lease.Active())
                 {
                     try
@@ -375,9 +392,18 @@ namespace DvBridge
                         {
                             target.Dispose();target=null;nextProbe=0;
                         }
+                        if(universal&&target!=null&&idleClock.ElapsedMilliseconds>=nextOwnerCheck)
+                        {
+                            nextOwnerCheck=idleClock.ElapsedMilliseconds+500;
+                            if(!target.HasActiveDevice())
+                            {
+                                if(!target.Detach())throw new IOException("previous-owner-detach-unverified");
+                                target.Dispose();target=null;nextProbe=0;totals.LastExit="decoder-device-released";
+                            }
+                        }
                         if(target==null)
                         {
-                            target=AutoTarget.Discover();
+                            target=AutoTarget.Discover(universal);
                             if(target==null)
                             {
                                 if(idleClock.ElapsedMilliseconds>=nextIdleStatus)
@@ -421,6 +447,10 @@ namespace DvBridge
                                 ok=false;break;
                             }
                             if(!lease.Active()){reason=lease.Exit;ok=true;break;}
+                            if(!target.HasActiveDevice()){
+                                if(!target.Detach())throw new IOException("previous-owner-detach-unverified");
+                                target.Dispose();target=null;nextProbe=0;totals.LastExit="decoder-device-released";continue;
+                            }
                             if(reason=="replacement-buffer-retained-reboot-required"){ok=false;break;}
                             totals.LastExit=reason;
                             var passive=target.IdleState();
@@ -447,8 +477,7 @@ namespace DvBridge
                 if(controller!=null)
                 {
                     try{
-                        if(target==null){KnownPlan(File.ReadAllBytes(Library));target=AutoTarget.Discover();}
-                        restored=target==null||target.Detach();
+                        restored=(target==null||target.Detach())&&RestoreAllOwned();
                     }
                     catch(Exception e){restored=false;reason+="; detach:"+e.Message;}
                     if(!restored){ok=false;reason+="; detach-not-verified";}
@@ -461,6 +490,16 @@ namespace DvBridge
             return ok?0:1;
         }
 
+        private static bool RestoreAllOwned()
+        {
+            if(!RestoreKnownTargets())return false;
+            using var muse=AutoTarget.Discover(false);
+            if(muse==null)return true;
+            var state=muse.Current();
+            if(state.Stock&&(!state.Ready||(AutoQuiet(state.Header)&&U(state.Header,OffEnabled)==0)))return true;
+            return muse.Detach();
+        }
+
         public static int RestoreAutomatic()
         {
             if(!IsArmLinux())return Fail("expected-armv7-linux");
@@ -469,8 +508,7 @@ namespace DvBridge
             {
                 using var controller=new AutoControllerLock();
                 KnownPlan(File.ReadAllBytes(Library));
-                using var target=AutoTarget.Discover();
-                ok=target==null||target.Detach();
+                ok=RestoreAllOwned();
                 reason=ok?"stock-callsite-or-decoder-unmapped":"detach-not-verified";
                 Publish(AutoRestoreFile,JsonSerializer.Serialize(new{ok,version=AutoVersion,originalCallsiteRestored=ok,reason},Opts));
             }
@@ -481,6 +519,7 @@ namespace DvBridge
 
         private static void AutoSelfTest()
         {
+            DecoderSelectionSelfTest();
             byte[] h=new byte[UsedBytes];
             void Set(int o,uint v)=>MuseVideoHookEngine.WriteU32(h,o,v);
             Set(OffEnabled,1);Set(OffCodec,9);Set(OffType,2);Set(OffMemory,2);

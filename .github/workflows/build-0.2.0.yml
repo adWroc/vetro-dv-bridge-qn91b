@@ -1,0 +1,78 @@
+name: Build QN91B 0.2.0
+on:
+  workflow_dispatch:
+  push:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      DOTNET_ROLL_FORWARD: Major
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '8.0.x'
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+      - name: Native toolchain
+        run: sudo apt-get update && sudo apt-get install -y clang lld build-essential gcc-arm-linux-gnueabihf qemu-user
+      - name: Verify source and run JavaScript tests
+        run: |
+          node -e "const m=require('./manifest.json'),c=require('./config.js'); if(m.id!=='dv-bridge-qn91b-auto'||m.version!=='0.2.0'||c.DEFAULTS.targetNits!==1700)throw Error('Unexpected source or version')"
+          node checks/integration.cjs
+          node checks/dashboard.cjs
+      - name: Build unified helper and bundle
+        run: node pack.cjs
+      - name: Verify compiled helper and bundle
+        run: |
+          set -o pipefail
+          dotnet helper/bin/Release/netcoreapp3.1/dv-bridge.dll --self-test | tee http-selftest.json
+          dotnet helper/bin/Release/netcoreapp3.1/dv-bridge.dll --qn91b-observer-selftest | tee observer-selftest.json
+          dotnet helper/bin/Release/netcoreapp3.1/dv-bridge.dll --self-test --target-nits 1700 | tee http-target1700.json
+          dotnet helper/bin/Release/netcoreapp3.1/dv-bridge.dll --qn91b-observer-selftest --target-nits 1700 | tee native-target1700.json
+          if dotnet helper/bin/Release/netcoreapp3.1/dv-bridge.dll --qn91b-observer-selftest --target-nits 1750; then echo "Invalid target accepted"; exit 1; fi
+          if dotnet helper/bin/Release/netcoreapp3.1/dv-bridge.dll --qn91b-auto-run --target-nits 1700 --fel-mode invalid; then echo "Invalid FEL mode accepted"; exit 1; fi
+          node -e "const fs=require('fs'),a=require('./auto-manager.js'),c=require('./config.js'),r=p=>JSON.parse(fs.readFileSync(p)); for(const p of ['http-selftest.json','http-target1700.json']) if(!r(p).ok||r(p).unifiedHelper!==true)throw Error(p); if(r('http-target1700.json').targetPeakNits!==1700||!r('http-target1700.json').targetSeiVerified||!r('http-target1700.json').l1RegressionVerified)throw Error('HTTP metadata test'); for(const p of ['observer-selftest.json']) if(!a.validSelfTest(r(p),1700)||JSON.stringify(r(p).targetsVerified)!==JSON.stringify(c.VALID_TARGET_NITS))throw Error(p); if(!a.validSelfTest(r('native-target1700.json'),1700)||JSON.stringify(r('native-target1700.json').targetsVerified)!=='[1700]')throw Error('target test')"
+          for mode in a b compare trial-b trial-buffer; do
+            set +e
+            result=$(dotnet helper/bin/Release/netcoreapp3.1/dv-bridge.dll --qn91b-auto-run --target-nits 1700 --fel-mode "$mode")
+            rc=$?
+            set -e
+            test "$rc" -eq 2
+            echo "$result" | grep -q 'unknown-command'
+          done
+          for mode in --restore-pq --restore-all --verify-stock; do
+            set +e
+            result=$(dotnet helper/bin/Release/netcoreapp3.1/dv-bridge.dll "$mode")
+            rc=$?
+            set -e
+            test "$rc" -eq 2
+            echo "$result" | grep -q 'unknown-command'
+          done
+          for pair in "--profile5-mode pq-bridge" "--transport-mode layer0a-muse" "--profile5-vui 1"; do
+            set +e
+            result=$(dotnet helper/bin/Release/netcoreapp3.1/dv-bridge.dll --preflight $pair)
+            rc=$?
+            set -e
+            test "$rc" -eq 2
+            echo "$result" | grep -q 'unsupported-mode'
+          done
+          set +e
+          result=$(dotnet helper/bin/Release/netcoreapp3.1/dv-bridge.dll --qn91b-auto-run --target-nits 1700 --fel-mode live-buffer --preflight)
+          rc=$?
+          set -e
+          test "$rc" -eq 2
+          echo "$result" | grep -q 'unknown-command'
+          for mode in invalid trial-b; do
+            set +e
+            result=$(dotnet helper/bin/Release/netcoreapp3.1/dv-bridge.dll --qn91b-stage3-run --target-nits 1700 --fel-mode "$mode")
+            rc=$?
+            set -e
+            test "$rc" -eq 2
+            echo "$result" | grep -q 'unknown-command'
+          done
+          node checks/verify-bundle.cjs --rebuilt

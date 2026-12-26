@@ -48,10 +48,10 @@ namespace DvBridge
         {
             // QN91B automatic helper. Only the QN91B continuous conversion and its safety commands are available.
             // One immutable, explicitly validated value for the entire automatic service.
-            if (args.Length==5 && args[0]=="--qn91b-auto-run" && args[1]=="--target-nits" &&
+            if (args.Length==5 && (args[0]=="--qn91b-auto-run"||args[0]=="--qn91b-stage3-run") && args[1]=="--target-nits" &&
                 int.TryParse(args[2],NumberStyles.None,CultureInfo.InvariantCulture,out int runTarget) &&
                 Qn91bObserver.IsAllowedTarget(runTarget) && args[3]=="--fel-mode" && args[4]=="live-buffer")
-                return Qn91bObserver.RunAutomatic(runTarget);
+                return Qn91bObserver.RunAutomatic(runTarget,args[0]=="--qn91b-stage3-run");
             if (args.Length == 3 && args[1] == "--target-nits" &&
                 int.TryParse(args[2], NumberStyles.None, CultureInfo.InvariantCulture, out int target) &&
                 Qn91bObserver.IsAllowedTarget(target))
@@ -64,6 +64,7 @@ namespace DvBridge
                 {
                     case "--qn91b-auto-restore": return Qn91bObserver.RestoreAutomatic();
                     case "--qn91b-auto-verify": return Qn91bObserver.VerifyAutomatic();
+                    case "--qn91b-stage3-verify": return Qn91bObserver.VerifyAutomatic(true);
                     case "--qn91b-observer-selftest": return Qn91bObserver.SelfTest();
                 }
             }

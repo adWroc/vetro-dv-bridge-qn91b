@@ -211,7 +211,7 @@ namespace DvBridge
                     // The initial guard resolves the caller's header
                     // pointer inside a known mapping. It cannot change a frame.
                     if(!Guard(cur=>{
-                        if(!lease.Active()||!cur.Observer||!cur.Ready||!AutoQuiet(cur.Header)||!AutoEligible(cur.Header))return false;
+                        if(!lease.Active()||!HasActiveDevice()||!cur.Observer||!cur.Ready||!AutoQuiet(cur.Header)||!AutoEligible(cur.Header))return false;
                         var map=M.ReadProcMaps(Pid).FirstOrDefault(x=>LiveMapFits(x,U(cur.Header,TArg),0x48,c.Hint));
                         if(map==null)return false;
                         byte[] plan=new byte[UsedBytes-OffMode];void Set(int at,uint val)=>MuseVideoHookEngine.WriteU32(plan,at-OffMode,val);
@@ -228,7 +228,7 @@ namespace DvBridge
                     // USERPTR or system data is done by the helper. Header ranges
                     // are rechecked again in native code at the actual call.
                     if(!Guard(cur=>{
-                        if(!lease.Active()||!cur.Observer||!cur.Ready||!AutoQuiet(cur.Header)||U(cur.Header,TProbe)!=aprobe||U(cur.Header,THeader)!=hprobe||U(cur.Header,OffWrites)!=0||U(cur.Header,OffTrialUsed)!=0)return false;
+                        if(!lease.Active()||!HasActiveDevice()||!cur.Observer||!cur.Ready||!AutoQuiet(cur.Header)||U(cur.Header,TProbe)!=aprobe||U(cur.Header,THeader)!=hprobe||U(cur.Header,OffWrites)!=0||U(cur.Header,OffTrialUsed)!=0)return false;
                         var maps=M.ReadProcMaps(Pid);
                         var arg=maps.FirstOrDefault(x=>LiveMapFits(x,U(cur.Header,TArg),0x48,c.Hint));
                         var hdr=maps.FirstOrDefault(x=>LiveMapFits(x,hprobe,0x44,c.Hint));
@@ -260,6 +260,7 @@ namespace DvBridge
                             long now=wait.ElapsedMilliseconds;
                             if(now>=lastVerify){
                                 lastVerify=now+800;
+                                if(!HasActiveDevice())return "decoder-device-released";
                                 var state=Current(activeMonitorMemory);
                                 if(!state.Observer||!state.Ready||U(state.Header,OffEnabled)!=1||!BufferMap(snapshot,activeMonitorMemory))return "buffer-map-changed";
                                 // The original project verifies its hook and mailbox; it does not

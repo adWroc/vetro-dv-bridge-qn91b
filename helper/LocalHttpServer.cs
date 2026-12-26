@@ -200,7 +200,7 @@ namespace DvBridge
             return new
             {
                 ok = true,
-                httpHelperRevision = "0.1.0",
+                httpHelperRevision = "0.2.0",
                 httpHelperAbi = 20,
                 unifiedHelper = true,
                 state = "active",

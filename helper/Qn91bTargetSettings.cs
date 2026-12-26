@@ -49,23 +49,25 @@ namespace DvBridge
         // Diagnostic does not attach, alter RX, disarm or clear retained memory.
         // Lock excludes a simultaneous controller; the manager also requires an
         // inactive service before staging/executing this command.
-        public static int VerifyAutomatic()
+        public static int VerifyAutomatic(bool universal=false)
         {
             if(!IsArmLinux())return Fail("expected-armv7-linux");
             try
             {
                 using var controller=new AutoControllerLock();
                 KnownPlan(File.ReadAllBytes(Library));
-                using var target=AutoTarget.Discover();
+                if(!RestoreKnownTargets(true))return Fail("previous-owner-stock-unverified");
+                using var target=AutoTarget.Discover(universal);
+                if(universal&&target==null&&selectionReason!="no-active-decoder")return Fail("verification-inconclusive:"+selectionReason);
                 if(target==null)
                     return Print(new{ok=true,version=AutoVersion,mode="qn91b-read-only-stock-check",librarySha256=Hash,
-                        firmwareVerified=true,decoderMapped=false,originalCallsiteRestored=(bool?)null,
+                        firmwareVerified=true,knownTargetsStock=true,selectionReason=universal?selectionReason:"legacy-muse-server",decoderMapped=false,originalCallsiteRestored=(bool?)null,
                         caveRetained=(bool?)null,libraryRwWrites=0,mmioWrites=0,bufferRewrites=0},true);
                 var s=target.Current();
                 bool quiet=!s.Ready||(AutoQuiet(s.Header)&&U(s.Header,OffEnabled)==0);
                 bool ok=s.Stock&&quiet;
                 return Print(new{ok,version=AutoVersion,mode="qn91b-read-only-stock-check",librarySha256=Hash,
-                    firmwareVerified=true,decoderMapped=true,pid=target.Pid,originalCallsiteRestored=s.Stock,
+                    firmwareVerified=true,knownTargetsStock=true,selectionReason=universal?selectionReason:"legacy-muse-server",decoderMapped=true,pid=target.Pid,originalCallsiteRestored=s.Stock,
                     caveRetained=s.Owned,stockCaveEmpty=s.Empty,mailboxQuiescent=quiet,
                     libraryRwWrites=0,mmioWrites=0,bufferRewrites=0},ok);
             }
