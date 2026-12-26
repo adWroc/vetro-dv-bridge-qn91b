@@ -1,7 +1,7 @@
 'use strict';
 const assert=require('assert'),fs=require('fs'),os=require('os'),path=require('path'),vm=require('vm'),{EventEmitter}=require('events');
 const make=require('../auto-manager').create,makeRoot=require('../index');
-const v='0.1.0';
+const v='0.2.0';
 async function managerTests(){
     const dir=fs.mkdtempSync(path.join(__dirname,'auto090-test-'));
     for(const i of [1,2,3])fs.writeFileSync(path.join(dir,'dv-bridge.part'+i+'.b64'),'test');
@@ -19,10 +19,10 @@ async function managerTests(){
         }
         if(cmd.includes('echo STAGED'))return reply(staged?'STAGED':'ABSENT');
         if(cmd.includes('--qn91b-observer-selftest')){if(failLoader)return reply(JSON.stringify({ok:false,error:'native-fel-arm-load [mprotect-rx]: '+'x'.repeat(250)+' errno=13'}),1);let n=Number(cmd.match(/--target-nits (\d+)/)[1]);return reply(JSON.stringify({ok:true,mode:'continuous-observer-offline',autoControllerVersion:v,unifiedHelper:true,pageAbiVersion:20,singleBufferEmitterVerified:!wrongLoader,driverHashGateForSingleBuffer:true,replacementSlots:1,continuousMaxWrites:0,mailboxMonitorVerified:true,callerWindowPolicyVerified:true,dynamicBufferEmitterVerified:true,maxInputBytes:4194304,monitorPeriodMs:200,monitorWatchdogMs:2000,nativeCacheRefresh:17,liveDeadWorkerMisses:12,observerSlotOffset:256,storageBytes:8192,libraryRwWrites:0,mmioWrites:0,profileAndCrcVerified:true,l1RegressionVerified:true,continuousBlobBytes:1800,observerBytes:2200,bootstrapBytes:128,targetPeakNits:n,targetsVerified:[n]}));}
-        if(cmd.includes('--qn91b-auto-verify'))return reply(JSON.stringify({ok:true,version:v,mode:'qn91b-read-only-stock-check',decoderMapped:true,originalCallsiteRestored:true}));
+        if(cmd.includes('--qn91b-auto-verify')||cmd.includes('--qn91b-stage3-verify'))return reply(JSON.stringify({ok:true,version:v,mode:'qn91b-read-only-stock-check',decoderMapped:true,originalCallsiteRestored:true}));
         if(cmd.includes('systemd-run --unit=')){
             if(foreign)return reply('active-conflicting-service',1);
-            unit='active';finishing=false;status={version:v,phase:'waiting-decoder',terminal:false,targetPeakNits:wrongTarget?1000:Number(cmd.match(/--target-nits (\d+)/)[1]),conversionMode:wrongMode?'a':'live-buffer',liveEligible:true,pageAbiVersion:20,replacementSlots:1,nativeMode:0,bufferRewrites:0,live:{maxWrites:0,substituteBuffer:true,continuousSingleBuffer:true,driverHashVerified:true,driverSha256:'d239940267d094c2279479765be51c9eaa6ff2b72ed04b80b9fe5bbfa1eabdc6',dqHookActive:false}};restore=null;launches++;return reply();
+            unit='active';finishing=false;status={version:v,transportMode:cmd.includes('--qn91b-stage3-run')?'layer0a-universal':'layer0a-muse',phase:'waiting-decoder',terminal:false,targetPeakNits:wrongTarget?1000:Number(cmd.match(/--target-nits (\d+)/)[1]),conversionMode:wrongMode?'a':'live-buffer',liveEligible:true,pageAbiVersion:20,replacementSlots:1,nativeMode:0,bufferRewrites:0,live:{maxWrites:0,substituteBuffer:true,continuousSingleBuffer:true,driverHashVerified:true,driverSha256:'d239940267d094c2279479765be51c9eaa6ff2b72ed04b80b9fe5bbfa1eabdc6',dqHookActive:false}};restore=null;launches++;return reply();
         }
         if(cmd.includes('gzip -dc')){
             if(foreign)return reply('active-conflicting-service',1);
@@ -68,12 +68,19 @@ async function managerTests(){
         await a.start(1500,'live-buffer');status={...status,phase:'converting',nativeMode:3};await heartbeat();assert(!a.status().enabled);await a.stop();
         await a.start(1500,'live-buffer');status={...status,phase:'stopped',terminal:true,ok:true,originalCallsiteRestored:true,bufferRewrites:15000,live:{maxWrites:0,continuousSingleBuffer:true,substituteBuffer:true,writes:15000,accepted:15000,reuseCount:14999,driverHashVerified:true,dqHookActive:false,ioctlReturn:0}};unit='inactive';restore={version:v,ok:true,originalCallsiteRestored:true};await heartbeat();
         assert.equal(a.status().state,'completed');assert(a.status().restoreVerified);await a.stop();
-        for(const old of ['0.1.0','0.1.1','0.1.2','0.9.17','0.9.16','0.9.15-buffer','0.9.8-a','0.9.8-b','0.9.10','0.9.11','0.9.12','0.9.13','0.9.14'])assert(require('../auto-manager').restored({version:old,ok:true,originalCallsiteRestored:true}));
+        await a.start(1700,'live-buffer','layer0a-universal');
+        assert(a.status().enabled&&commands.some(x=>x.includes('--qn91b-stage3-run --target-nits 1700')));
+        await assert.rejects(a.start(1700,'live-buffer','layer0a-muse'));
+        await a.stop();
+        await a.diagnostic('verify',1700,'layer0a-universal');
+        assert(commands.some(x=>x.includes('--qn91b-stage3-verify')));
+
+        for(const old of ['0.1.0','0.1.1','0.1.2','0.1.3','0.9.17','0.9.16','0.9.15-buffer','0.9.8-a','0.9.8-b','0.9.10','0.9.11','0.9.12','0.9.13','0.9.14'])assert(require('../auto-manager').restored({version:old,ok:true,originalCallsiteRestored:true}));
     }finally{fs.rmSync(dir,{recursive:true,force:true});}
 }
 async function rootTests(){
-    let settings={},events=[],aEnabled=false,failDetach=false,failStart=false,httpActive=false,receivedTarget=null,receivedMode=null,httpCtx=null,persistFail=false;
-    const fakeAuto=()=>({start:async(n,m)=>{receivedTarget=n;receivedMode=m;events.push('auto-start');if(failStart)throw Error('start-refused');aEnabled=true;},
+    let settings={},events=[],aEnabled=false,failDetach=false,failStart=false,httpActive=false,receivedTarget=null,receivedMode=null,receivedTransport=null,httpCtx=null,persistFail=false;
+    const fakeAuto=()=>({start:async(n,m,t)=>{receivedTarget=n;receivedMode=m;receivedTransport=t;events.push('auto-start');if(failStart)throw Error('start-refused');aEnabled=true;},
         stop:async()=>{events.push('auto-stop');if(failDetach)throw Error('detach-refused');aEnabled=false;},
         status:()=>({enabled:aEnabled,state:aEnabled?'observing':'disabled'}),confirmIdle:async()=>{if(aEnabled)throw Error('active');},diagnostic:async(k,n)=>({ok:true,kind:k,targetPeakNits:n})});
     const fakeHttp=(ctx)=>(httpCtx=ctx,{start:async()=>{events.push('http-start');httpActive=true;},stop:async()=>{events.push('http-stop');httpActive=false;},
@@ -102,6 +109,12 @@ async function rootTests(){
     failDetach=false;r=await req('POST','dashboard-stop');assert.equal(r.code,200);assert(!aEnabled&&r.body.canChangeTarget);
     r=await req('POST','dashboard-config',{config:{...dashboardCfg,transportMode:'http-proxy'}});assert.equal(r.code,200);assert(httpActive&&!aEnabled&&r.body.dashboardConfig.enabled);
     r=await req('POST','dashboard-stop');assert.equal(r.code,200);assert(!httpActive&&r.body.canChangeTarget);
+    r=await req('POST','dashboard-config',{config:{...dashboardCfg,transportMode:'layer0a-universal'}});
+    assert.equal(r.code,200);assert.equal(receivedTransport,'layer0a-universal');assert.equal(r.body.dashboardConfig.transportMode,'layer0a-universal');
+    r=await req('POST','dashboard-config',{config:dashboardCfg});assert.equal(r.code,409);
+    r=await req('POST','dashboard-stop');assert.equal(r.code,200);
+    r=await req('POST','stage3-verify');assert.equal(r.code,200);
+
     r=await req('POST','dashboard-config',{config:{...dashboardCfg,enabled:false}});assert.equal(r.code,200);assert(!aEnabled&&!httpActive);
     r=await req('POST','target-config',{targetNits:1750});assert.equal(r.code,409);
     r=await req('POST','target-config',{targetNits:'1500'});assert.equal(r.code,409);
@@ -111,6 +124,11 @@ async function rootTests(){
     r=await req('POST','auto-enable');assert.equal(r.code,200);assert(aEnabled&&receivedMode==='live-buffer'&&receivedTarget===1600);
     await root.stop();assert(!aEnabled&&!settings.autoEnabled);
     const starts=events.filter(e=>e==='auto-start').length;await root.start();assert(!aEnabled&&events.filter(e=>e==='auto-start').length===starts);await root.stop();
+    settings={targetNits:1600,felModeRevision:'0.1.2',dashboardTransport:'layer0a-muse'};
+    const migrated=makeRoot(ctx,{stage1:fakeHttp,auto:fakeAuto});
+    await migrated.start();
+    await new Promise((resolve,reject)=>{let response={writeHead(c){assert.equal(c,200);},end(raw){try{assert.equal(JSON.parse(raw).targetNits,1700);resolve();}catch(e){reject(e);}}};migrated.route({method:'GET'},response,'status');});
+    await migrated.stop();
     // Old simulation preference must never silently become active conversion.
     for(const mode of ['a','b','compare','trial-b','trial-buffer','live-buffer']){
         settings={autoEnabled:true,targetNits:1300,felMode:mode,felModeRevision:'0.9.10'};
@@ -166,7 +184,7 @@ async function main(){
     assert(validate(manifest));
     assert.throws(()=>validate({...manifest,description:'x'.repeat(161)}),/description/);
     assert(validate({...manifest,description:'x'.repeat(160)}));
-    const html=require('../stage1-ui').renderPage({version:'0.1.0'});
+    const html=require('../stage1-ui').renderPage({version:'0.2.0'});
     for(const m of html.matchAll(/<script>([\s\S]*?)<\/script>/g))new vm.Script(m[1]);
     assert(!html.includes('fel-config')&&!html.includes('trial-buffer'));
     assert.deepEqual(require('../config').VALID_FEL_MODES,['live-buffer']);
