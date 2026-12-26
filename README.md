@@ -6,7 +6,7 @@ Tested on QE65QN91BATXXH (65″), Tizen 6.5, firmware T-PTMDEUC-1720.7. Other fi
 
 ## What's new in v0.2.0
 
-**Stage 3 — universal native conversion:** Dolby Vision to HDR10+ conversion now works with additional Tizen apps, including Stremio, AquaPlay and Nuvio Native. Stage 3 automatically finds the active decoder instead of relying on the application name. No stream URL, HTTP proxy or app-specific integration is required.
+**Stage 3 — universal native conversion:** Dolby Vision to HDR10+ conversion now works with additional Tizen apps, including Stremio, AquaPlay and Nuvio Native Legacy. Stage 3 automatically finds the active decoder instead of relying on the application name. No stream URL, HTTP proxy or app-specific integration is required.
 
 Stage 1 and Stage 2 remain available; Stage 2 remains the default. Select Stage 3 in the DV Bridge dashboard to enable universal conversion.
 
@@ -23,7 +23,7 @@ Stage 1 and Stage 2 remain available; Stage 2 remains the default. Select Stage 
 
 ### Stage 3 compatibility
 
-Stage 3 has been tested with Stremio, AquaPlay and Nuvio Native on the specified QN91B configuration. Automatic switching and restoration were verified by runtime reports. Compatibility is not guaranteed for every app, firmware, stream layout or DRM-protected service.
+Stage 3 was tested on the specified QN91B with Stremio and AquaPlay (AVPlay-based playback paths) as well as Nuvio Native Legacy (native muse-server playback). It supports different playback engines that use the compatible DVDE decoder, without requiring application-specific integration. Automatic switching and restoration were verified by runtime reports. Compatibility is not guaranteed for every app, firmware, stream layout or DRM-protected service.
 
 Profile 5 conversion is disabled because it has not been tested on QN91B. P7 MEL, P7 FEL base layer and P8.1 are supported without video re-encoding; FEL residuals are not reconstructed.
 
