@@ -331,7 +331,7 @@ function createHelperManager(opts) {
     }
 
     function safeHealth(h,port,nits) {
-        return !!(h&&h.ok&&h.body&&h.body.ok===true&&h.body.port===port&&h.body.transportMode==='http-proxy'&&h.body.stage2HookActive===false&&h.body.mmioWrites===0&&h.body.targetPeakNits===nits&&h.body.httpHelperRevision==='0.1.0'&&h.body.httpHelperAbi===20&&h.body.unifiedHelper===true);
+        return !!(h&&h.ok&&h.body&&h.body.ok===true&&h.body.port===port&&h.body.transportMode==='http-proxy'&&h.body.stage2HookActive===false&&h.body.mmioWrites===0&&h.body.targetPeakNits===nits&&h.body.httpHelperRevision==='0.2.0'&&h.body.httpHelperAbi===20&&h.body.unifiedHelper===true);
     }
 
     function ensureServerRunning(cfg) {

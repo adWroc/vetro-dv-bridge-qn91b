@@ -7,7 +7,7 @@ var helperLib = require('./stage1-helper-manager.js');
 var diagnostics = require('./diagnostics.js');
 var ui = require('./stage1-ui.js');
 
-var VERSION = '0.1.0';
+var VERSION = '0.2.0';
 var MAX_BODY = 16384;
 var MAX_SOURCE_URL = 2048;
 

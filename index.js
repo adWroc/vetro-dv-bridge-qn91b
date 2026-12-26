@@ -2,7 +2,7 @@
 var autoFactory=require('./auto-manager.js').create;
 var stage1Factory=require('./stage1-index.js'),configLib=require('./config.js');
 var stage1Ui=require('./stage1-ui.js');
-var VERSION='0.1.0';
+var VERSION='0.2.0';
 function json(res,code,body){
     if(res.writableEnded||res.finished)return;
     res.writeHead(code,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(body));
@@ -24,9 +24,11 @@ module.exports=function(ctx,factories){
     // Older native installations used 1000 independently of HTTP settings. Do not silently
     // change the active user's picture on migration.
     var target=configLib.validTargetNits(raw.targetNits)?raw.targetNits:(previousAuto?1000:(configLib.validTargetNits(cfg.targetNits)?cfg.targetNits:configLib.DEFAULTS.targetNits));
+    // Correct the accidentally shipped 0.1.2 default on upgrade. Other saved choices stay intact.
+    if(raw.felModeRevision==="0.1.2"&&raw.targetNits===1600)target=configLib.DEFAULTS.targetNits;
     cfg.targetNits=target;
     var felMode="live-buffer";
-    var dashboardTransport=raw.dashboardTransport==="http-proxy"?"http-proxy":"layer0a-muse";
+    var dashboardTransport=["http-proxy","layer0a-muse","layer0a-universal"].includes(raw.dashboardTransport)?raw.dashboardTransport:"layer0a-muse";
     var running=false,mode='unknown',httpStarted=false,lastError=null,queue=Promise.resolve();
     function persist(){if(ctx.config&&typeof ctx.config.set==='function')ctx.config.set({autoEnabled:wanted,targetNits:target,felMode:felMode,felModeRevision:VERSION,dashboardTransport:dashboardTransport,httpConfig:Object.assign({},cfg,{enabled:false,targetNits:target})});}
     var s1ctx=Object.assign({},ctx,{config:{get:function(){return Object.assign({},cfg);},set:function(v){cfg=configLib.normalize(Object.assign({},v,{targetNits:target}));persist();}}});
@@ -35,10 +37,12 @@ module.exports=function(ctx,factories){
     function canChangeTarget(){return running&&!wanted&&!auto.status().enabled&&!httpStarted&&mode==='none';}
     function getStatus(){return {ok:!lastError,version:VERSION,running:running,autoEnabled:wanted||auto.status().enabled,selectedMode:mode,error:lastError,targetNits:target,allowedTargets:configLib.VALID_TARGET_NITS,canChangeTarget:canChangeTarget(),felMode:felMode,allowedFelModes:configLib.VALID_FEL_MODES,canChangeFelMode:false,auto:auto.status(),http:s1.status()};}
     async function enable(){
+        if(mode==="auto"||wanted||auto.status().enabled)throw Error("Stop & Restore Stock before changing native mode.");
+        if(mode==="unknown"){await auto.stop();mode="none";}
         if(!running)throw Error('Wtyczka zatrzymana');
         if(httpStarted){await s1.stop();httpStarted=false;}
         mode='auto';lastError=null;
-        try{await auto.start(target,'live-buffer');wanted=false;persist();}
+        try{await auto.start(target,'live-buffer',dashboardTransport==='layer0a-universal'?'layer0a-universal':'layer0a-muse');wanted=false;persist();}
         catch(e){wanted=false;persist();lastError=String(e.message||e);throw e;}
         return getStatus();
     }
@@ -59,9 +63,9 @@ module.exports=function(ctx,factories){
         try{persist();}catch(e){target=old;cfg.targetNits=old;throw e;}
         return getStatus();
     }
-    async function diagnostic(kind){
+    async function diagnostic(kind,transport){
         if(!canChangeTarget())throw Error('Zatrzymaj materiał i wyłącz oba tryby przed diagnostyką.');
-        return auto.diagnostic(kind,target);
+        return auto.diagnostic(kind,target,transport||"layer0a-muse");
     }
     async function stopHttp(){
         if(mode==='auto'||mode==='unknown'||wanted||auto.status().enabled)throw Error('Najpierw wyłącz Stage 2.');
@@ -76,7 +80,7 @@ module.exports=function(ctx,factories){
     }
     function dashboardStatus(){
         var s=getStatus(),a=s.auto||{};
-        var transport=mode==='http'?'http-proxy':mode==='auto'?'layer0a-muse':dashboardTransport;
+        var transport=mode==='http'?'http-proxy':mode==='auto'?(dashboardTransport==='layer0a-universal'?'layer0a-universal':'layer0a-muse'):dashboardTransport;
         s.dashboardConfig={enabled:mode==='http'?cfg.enabled===true:a.enabled===true,
             targetNits:target,transportMode:transport,listenPort:cfg.listenPort,idleTimeoutSec:cfg.idleTimeoutSec,
             stripDvRpu:cfg.stripDvRpu,stripProfile7El:cfg.stripProfile7El,profile5Mode:'passthrough'};
@@ -85,7 +89,7 @@ module.exports=function(ctx,factories){
     }
     function dashboardValid(v){
         return !!v&&typeof v==='object'&&typeof v.enabled==='boolean'&&configLib.validTargetNits(v.targetNits)&&
-            ['http-proxy','layer0a-muse'].includes(v.transportMode)&&Number.isInteger(v.idleTimeoutSec)&&
+            ['http-proxy','layer0a-muse','layer0a-universal'].includes(v.transportMode)&&Number.isInteger(v.idleTimeoutSec)&&
             v.idleTimeoutSec>=5&&v.idleTimeoutSec<=120&&typeof v.stripDvRpu==='boolean'&&typeof v.stripProfile7El==='boolean';
     }
     async function dashboardStop(){
@@ -107,7 +111,7 @@ module.exports=function(ctx,factories){
         cfg=configLib.normalize(Object.assign({},cfg,{enabled:false,targetNits:target},c.transportMode==='http-proxy'?{idleTimeoutSec:c.idleTimeoutSec,stripDvRpu:c.stripDvRpu,stripProfile7El:c.stripProfile7El}:{}));
         try{persist();}catch(e){target=prev.target;cfg=prev.cfg;felMode=prev.felMode;dashboardTransport=prev.dashboardTransport;throw e;}
         if(c.enabled){
-            if(c.transportMode==='layer0a-muse')await enable();
+            if(c.transportMode!=='http-proxy')await enable();
             else{
                 cfg.enabled=true;
                 try{
@@ -153,7 +157,7 @@ module.exports=function(ctx,factories){
         route:function(req,res,subPath){
             var clean=String(subPath||'').split('?')[0].replace(/^\/+/, '').replace(/^api\//,'');
             var method=String(req.method||'GET').toUpperCase();
-            if(method==='GET'&&['','ui','index.html','stage2','stage1'].includes(clean)){html(res,page());return true;}
+            if(method==='GET'&&['','ui','index.html','stage2','stage1','stage3'].includes(clean)){html(res,page());return true;}
             if(method==='GET'&&clean==='dashboard-status'){json(res,200,dashboardStatus());return true;}
             if(method==='GET'&&['status','auto-status'].includes(clean)){json(res,200,getStatus());return true;}
             if(!running){json(res,409,{ok:false,error:'Wtyczka zatrzymana'});return true;}
@@ -181,8 +185,8 @@ module.exports=function(ctx,factories){
                 var body=readSetting(req,"targetNits",configLib.validTargetNits,"Nieobsługiwana jasność");body.catch(function(){});
                 fn=async function(){json(res,200,await setTarget(await body));};
             }
-            else if(method==='POST'&&['auto-preflight','auto-selftest','auto-verify'].includes(clean))
-                fn=async function(){json(res,200,await diagnostic(clean.slice(5)));};
+            else if(method==='POST'&&['auto-preflight','auto-selftest','auto-verify','stage3-preflight','stage3-selftest','stage3-verify'].includes(clean))
+                fn=async function(){var universal=clean.startsWith('stage3-');json(res,200,await diagnostic(clean.slice(universal?7:5),universal?'layer0a-universal':'layer0a-muse'));};
             else if(method==='POST'&&clean==='http-stop')fn=async function(){json(res,200,await stopHttp());};
             else if(clean.indexOf('http-')===0&&
                 (method==='GET'&&['status','diagnostics/report.txt'].includes(p)||method==='POST'&&['config','preflight','self-test','probe','stop','diagnostics/report'].includes(p))){
