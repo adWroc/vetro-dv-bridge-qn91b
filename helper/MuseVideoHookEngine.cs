@@ -21,7 +21,6 @@ namespace DvBridge
 
     internal interface IMuseProcessMemory : IDisposable
     {
-        int FindMuseServerPid();
         List<MuseMapEntry> ReadProcMaps(int pid);
         bool ReadMemory(int pid, uint addr, byte[] buffer, int count);
         bool WriteMemory(int pid, uint addr, byte[] buffer, int count);
@@ -59,27 +58,26 @@ namespace DvBridge
         [DllImport("libc", SetLastError = true)] private static extern IntPtr pread64(int fd, byte* buf, IntPtr count, long offset);
         [DllImport("libc", SetLastError = true)] private static extern IntPtr pwrite64(int fd, byte* buf, IntPtr count, long offset);
 
-        public int FindMuseServerPid()
+        private int boundPid;
+        private string boundIdentity="";
+        private uint boundBase;
+        private bool requireMuse;
+        public void BindDecoder(int pid,string identity,uint loadBase,bool museOnly=false)
+        {boundPid=pid;boundIdentity=identity;boundBase=loadBase;requireMuse=museOnly;}
+        private bool BoundIdentity(int pid)
+        {try{return pid==boundPid&&Qn91bObserver.Identity(pid)==boundIdentity;}catch{return false;}}
+        private bool BoundMapping(int pid)
         {
-            if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux)) return 0;
-            try
-            {
-                foreach (string dir in Directory.EnumerateDirectories("/proc"))
-                {
-                    string name = Path.GetFileName(dir);
-                    if (!int.TryParse(name, out int pid) || pid <= 1) continue;
-                    string commPath = Path.Combine(dir, "comm");
-                    if (!File.Exists(commPath)) continue;
-                    string comm = File.ReadAllText(commPath).Trim();
-                    if (string.Equals(comm, "muse-server", StringComparison.Ordinal))
-                        return pid;
-                }
-            }
-            catch { }
-            return 0;
+            if(!BoundIdentity(pid))return false;
+            if(requireMuse&&File.ReadAllText($"/proc/{pid}/comm").Trim()!="muse-server")return false;
+            foreach(var map in ReadProcMapsStrict(pid))
+                if(map.Start==boundBase&&map.Path==Qn91bObserver.Library&&
+                   map.IsRead&&map.IsExec&&!map.IsWrite&&map.FileOffset==0)return true;
+            return false;
         }
-
-        public List<MuseMapEntry> ReadProcMaps(int pid)
+        public List<MuseMapEntry> ReadProcMaps(int pid)=>ReadProcMapsCore(pid,false);
+        public List<MuseMapEntry> ReadProcMapsStrict(int pid)=>ReadProcMapsCore(pid,true);
+        private List<MuseMapEntry> ReadProcMapsCore(int pid,bool strict)
         {
             var list = new List<MuseMapEntry>(64);
             if (!RuntimeInformation.IsOSPlatform(OSPlatform.Linux) || pid <= 0) return list;
@@ -111,7 +109,7 @@ namespace DvBridge
                     });
                 }
             }
-            catch { }
+            catch { if(strict)throw; list.Clear(); }
             return list;
         }
 
@@ -207,20 +205,19 @@ namespace DvBridge
                 // Nonblocking coordinated lock; if any condition fails, never invoke action.
                 if (flock(lockFd, LOCK_EX | 4 /* LOCK_NB */) != 0) return false;
                 locked = true;
-                string comm = File.ReadAllText($"/proc/{pid}/comm").Trim();
-                if (comm != "muse-server") return false;
+                if (!BoundMapping(pid)) return false;
                 string stat = File.ReadAllText($"/proc/{pid}/stat");
                 int rp = stat.LastIndexOf(')');
                 if (rp < 0 || rp + 2 >= stat.Length || stat[rp + 2] == 'T' || stat[rp + 2] == 't') return false;
-                if (kill(pid, SIGSTOP) != 0) return false;
+                if (!BoundIdentity(pid) || kill(pid, SIGSTOP) != 0) return false;
                 stopped = true;
                 if (!WaitAllThreadsStopped(pid, maxWaitMs: 120)) return false;
-                return action();
+                return BoundMapping(pid) && action();
             }
             catch { return false; }
             finally
             {
-                if (stopped) kill(pid, SIGCONT);
+                if (stopped && BoundIdentity(pid)) kill(pid, SIGCONT);
                 if (locked) flock(lockFd, LOCK_UN);
                 close(lockFd);
             }

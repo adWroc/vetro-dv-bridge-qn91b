@@ -58,7 +58,7 @@ namespace DvBridge
             Console.WriteLine(json);return ok?0:1;
         }
         private static int Fail(string detail)=>Print(new{ok=false,mode="qn91b-stage2-anonymous-observer",error=detail},false);
-        private static string Identity(int pid)
+        internal static string Identity(int pid)
         {
             return ParseIdentity(File.ReadAllText($"/proc/{pid}/stat"));
         }
